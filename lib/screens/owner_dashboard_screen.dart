@@ -119,23 +119,27 @@ class _OwnerDashboardScreenState extends State<OwnerDashboardScreen> {
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) => AlertDialog(
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          contentPadding: const EdgeInsets.fromLTRB(24, 20, 24, 12),
+          titlePadding: const EdgeInsets.fromLTRB(24, 24, 24, 8),
+          actionsPadding: const EdgeInsets.fromLTRB(24, 0, 24, 20),
           title: Text(isEditing ? 'Edit $batchLabel' : 'Add New $batchLabel'),
           content: SingleChildScrollView(
             clipBehavior: Clip.none,
-            padding: const EdgeInsets.only(top: 10, bottom: 8),
+            padding: const EdgeInsets.only(top: 16, bottom: 12),
             child: SizedBox(
               width: 480,
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const SizedBox(height: 6),
+                  const SizedBox(height: 12),
                   TextField(
                     controller: nameController,
                     decoration: InputDecoration(
                       labelText: '$batchLabel Name',
                       hintText: 'e.g. Morning Batch, Weekend Advanced',
                       border: const OutlineInputBorder(),
+                      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
                     ),
                   ),
                   const SizedBox(height: 18),
@@ -240,8 +244,10 @@ class _OwnerDashboardScreenState extends State<OwnerDashboardScreen> {
                       labelText: 'Student Capacity (Optional)',
                       hintText: 'e.g. 20, 50 (leave blank for unlimited)',
                       border: OutlineInputBorder(),
+                      contentPadding: EdgeInsets.symmetric(horizontal: 16, vertical: 16),
                     ),
                   ),
+                  const SizedBox(height: 14),
                 ],
               ),
             ),

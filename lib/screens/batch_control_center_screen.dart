@@ -1,4 +1,6 @@
+import 'dart:math';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../main.dart'; // Access global 'supabase' client
 
 class BatchControlCenterScreen extends StatefulWidget {
@@ -49,11 +51,100 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
     'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
   ];
 
+  // Random Password Generator for Student / Teacher credential provisioning
+  String _generateRandomPassword([String prefix = 'Pass']) {
+    final randNum = Random().nextInt(9000) + 1000;
+    const symbols = ['@', '#', '!', '%'];
+    final sym = symbols[Random().nextInt(symbols.length)];
+    return '$prefix$sym$randNum';
+  }
+
   @override
   void initState() {
     super.initState();
     _initConfigs();
     _fetchBatchData();
+  }
+
+  // Get effective attendance configuration for a session (falls back to batch config)
+  Map<String, dynamic> _getSessionAttendanceConfig(Map<String, dynamic>? session) {
+    if (session != null) {
+      final raw = session['attendance_config'];
+      if (raw is Map && raw.isNotEmpty) {
+        return Map<String, dynamic>.from(raw);
+      }
+    }
+    return Map<String, dynamic>.from(_attendanceConfig);
+  }
+
+  // Get inherited configuration for a new session (copies previous class session if available, else batch template)
+  Map<String, dynamic> _getInheritedConfigForNewSession() {
+    if (_sessions.isNotEmpty) {
+      // _sessions is ordered by session_date descending
+      final lastSession = _sessions.first;
+      final lastRaw = lastSession['attendance_config'];
+      if (lastRaw is Map && lastRaw.isNotEmpty) {
+        return Map<String, dynamic>.from(lastRaw);
+      }
+    }
+    return Map<String, dynamic>.from(_attendanceConfig);
+  }
+
+  // Save session-specific attendance configuration & optionally propagate as future default
+  Future<void> _saveSessionAttendanceConfig({
+    required Map<String, dynamic> session,
+    required Map<String, dynamic> updatedConfig,
+    required bool updateBatchDefault,
+  }) async {
+    final mode = updatedConfig['attendance_mode'] ?? 'physical';
+    final meetingUrl = mode == 'physical' ? '' : (updatedConfig['meeting_url'] ?? '');
+    if (mode == 'physical') {
+      updatedConfig.remove('meeting_url');
+      updatedConfig.remove('online_student_ids');
+    }
+
+    try {
+      // 1. Update session row in Supabase
+      await supabase.from('class_sessions').update({
+        'attendance_config': updatedConfig,
+        'class_mode': mode,
+        'meeting_url': meetingUrl,
+      }).eq('id', session['id']);
+
+      // 2. If requested, also update batch default so future classes inherit it
+      if (updateBatchDefault) {
+        await supabase.from('batches').update({
+          'attendance_config': updatedConfig,
+          'class_mode': mode,
+          'online_meeting_url': mode == 'physical' ? null : meetingUrl,
+        }).eq('id', widget.batch['id']);
+        _attendanceConfig = Map<String, dynamic>.from(updatedConfig);
+      }
+
+      if (mounted) {
+        setState(() {
+          session['attendance_config'] = updatedConfig;
+          session['class_mode'] = mode;
+          session['meeting_url'] = meetingUrl;
+        });
+
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              updateBatchDefault
+                  ? 'Format updated for today\'s class & set as default for future sessions! ✅'
+                  : 'Format updated for this session! ✅',
+            ),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Failed to update session format: $e'), backgroundColor: Colors.red),
+        );
+      }
+    }
   }
 
   void _initConfigs() {
@@ -63,7 +154,7 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
     } else {
       _attendanceConfig = {
         'attendance_mode': widget.batch['class_mode'] ?? 'physical',
-        'displayed_attributes': ['name', 'roll_number', 'phone'],
+        'displayed_attributes': ['name', 'phone', 'rank'],
         'online_student_ids': <String>[],
       };
     }
@@ -71,13 +162,15 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
     final rawReg = widget.batch['registration_config'];
     if (rawReg is Map) {
       _registrationConfig = Map<String, dynamic>.from(rawReg);
+      _registrationConfig.putIfAbsent('collect_rank', () => true);
     } else {
       _registrationConfig = {
         'collect_phone': true,
         'collect_dob': true,
         'collect_address': false,
-        'collect_roll_number': true,
+        'collect_roll_number': false,
         'roll_number_as_id': false,
+        'collect_rank': true,
         'custom_attributes': <Map<String, dynamic>>[],
       };
     }
@@ -89,6 +182,17 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
     final orgId = widget.organization['id'];
 
     try {
+      // 0. Fetch latest Batch info & configs
+      final batchData = await supabase.from('batches').select().eq('id', batchId).maybeSingle();
+      if (batchData != null) {
+        if (batchData['attendance_config'] is Map) {
+          _attendanceConfig = Map<String, dynamic>.from(batchData['attendance_config']);
+        }
+        if (batchData['registration_config'] is Map) {
+          _registrationConfig = Map<String, dynamic>.from(batchData['registration_config']);
+        }
+      }
+
       // 1. Fetch Sessions
       final sessionsData = await supabase
           .from('class_sessions')
@@ -128,6 +232,17 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
           // Select today's session or the latest session if available
           if (_sessions.isNotEmpty && _selectedSession == null) {
             _selectSession(_sessions.first);
+          } else if (_selectedSession != null) {
+            // Keep selected session updated with latest data
+            final match = _sessions.where((s) => s['id'] == _selectedSession!['id']);
+            if (match.isNotEmpty) {
+              _selectedSession = match.first;
+            }
+            // Ensure all loaded students have an attendance entry in temp map
+            for (final s in _students) {
+              final sId = s['id'].toString();
+              _tempAttendanceStatus.putIfAbsent(sId, () => 'absent');
+            }
           }
         });
       }
@@ -183,12 +298,17 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
     }
   }
 
-  // Create a new Class Session
+  // Create a new Class Session (inheriting configuration from previous session or batch defaults)
   Future<void> _createNewSession() async {
     final titleController = TextEditingController(text: 'Untitled');
     final descController = TextEditingController();
     int duration = 60;
     DateTime selectedDate = DateTime.now();
+
+    // 1. Inherit format from previous class session if available, else batch default template
+    final inheritedConfig = _getInheritedConfigForNewSession();
+    final inheritedMode = (inheritedConfig['attendance_mode'] ?? 'physical').toString();
+    final inheritedAttrs = List<String>.from(inheritedConfig['displayed_attributes'] ?? ['name', 'roll_number', 'phone']);
 
     final created = await showDialog<bool>(
       context: context,
@@ -261,6 +381,42 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
                       ),
                     ],
                   ),
+                  const SizedBox(height: 16),
+
+                  // Informational preview of inherited session format
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFEFF6FF),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: const Color(0xFFBFDBFE)),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Row(
+                          children: [
+                            Icon(Icons.history_edu_rounded, size: 16, color: Color(0xFF1E40AF)),
+                            SizedBox(width: 6),
+                            Text(
+                              'Format Inherited from Previous Class',
+                              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: Color(0xFF1E40AF)),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          'Mode: ${inheritedMode.toUpperCase()} • Displaying: ${inheritedAttrs.map((a) => a == 'roll_number' ? 'Roll No' : a == 'phone' ? 'Phone' : a == 'rank' ? 'Belt/Rank' : a).join(', ')}',
+                          style: TextStyle(fontSize: 11, color: Colors.blue.shade900),
+                        ),
+                        const SizedBox(height: 2),
+                        const Text(
+                          '(Teacher or admin can also adjust this format anytime during today\'s class)',
+                          style: TextStyle(fontSize: 10, color: Colors.blueGrey),
+                        ),
+                      ],
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -282,7 +438,9 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
                     'description': descController.text.trim(),
                     'session_date': formattedDate,
                     'duration_minutes': duration,
-                    'class_mode': _attendanceConfig['attendance_mode'] ?? 'physical',
+                    'class_mode': inheritedMode,
+                    'meeting_url': inheritedConfig['meeting_url'] ?? '',
+                    'attendance_config': inheritedConfig,
                   }).select().single();
 
                   if (ctx.mounted) Navigator.pop(ctx, true);
@@ -307,7 +465,7 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
 
     if (created == true && mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('New class session created! 📋')),
+        const SnackBar(content: Text('New class session created with inherited format! 📋')),
       );
     }
   }
@@ -321,6 +479,7 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
     final batchId = widget.batch['id'];
     final orgId = widget.organization['id'];
     final dateStr = _selectedSession!['session_date'].toString();
+    final sessionConfig = _getSessionAttendanceConfig(_selectedSession);
 
     try {
       final rows = _tempAttendanceStatus.entries.map((entry) {
@@ -331,7 +490,7 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
           'student_id': entry.key,
           'session_date': dateStr,
           'status': entry.value,
-          'verification_mode': _attendanceConfig['attendance_mode'] ?? 'physical',
+          'verification_mode': sessionConfig['attendance_mode'] ?? 'physical',
           'marked_at': DateTime.now().toIso8601String(),
         };
       }).toList();
@@ -706,9 +865,14 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
     final title = session['title'] ?? 'Untitled';
     final desc = session['description'] ?? '';
     final isLocked = session['is_attendance_locked'] == true;
-    final displayedAttrs = List<String>.from(_attendanceConfig['displayed_attributes'] ?? ['name', 'roll_number', 'phone']);
 
-    // Filter students by search (name, email, roll number, or progression rank!)
+    // Per-session configuration (defaults from previous session or batch defaults)
+    final sessionConfig = _getSessionAttendanceConfig(session);
+    final sessionMode = (sessionConfig['attendance_mode'] ?? session['class_mode'] ?? 'physical').toString();
+    final displayedAttrs = List<String>.from(sessionConfig['displayed_attributes'] ?? ['name', 'roll_number', 'phone']);
+    final onlineStudentIds = List<String>.from(sessionConfig['online_student_ids'] ?? []);
+
+    // Filter students by search (name, email, roll number, progression rank, or custom attributes)
     final filtered = _students.where((s) {
       final q = _studentSearchQuery.toLowerCase();
       if (q.isEmpty) return true;
@@ -729,7 +893,18 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
         }
       }
 
-      return name.contains(q) || email.contains(q) || roll.contains(q) || rankName.contains(q);
+      // Check custom attributes as well
+      bool matchCustom = false;
+      if (s['custom_data'] is Map) {
+        for (final val in (s['custom_data'] as Map).values) {
+          if (val != null && val.toString().toLowerCase().contains(q)) {
+            matchCustom = true;
+            break;
+          }
+        }
+      }
+
+      return name.contains(q) || email.contains(q) || roll.contains(q) || rankName.contains(q) || matchCustom;
     }).toList();
 
     int presentCount = _tempAttendanceStatus.values.where((v) => v == 'present').length;
@@ -738,7 +913,7 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        // Session Banner & Title Editing
+        // Session Banner & Title Editing & Dynamic Format Chips
         Card(
           elevation: 0,
           color: Colors.white,
@@ -775,6 +950,88 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
                       Text(
                         'Date: ${session['session_date']} • Duration: ${session['duration_minutes']} mins',
                         style: TextStyle(fontSize: 12, color: Colors.blueGrey.shade600),
+                      ),
+                      const SizedBox(height: 10),
+
+                      // Format badges & direct configuration trigger
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                            decoration: BoxDecoration(
+                              color: sessionMode == 'online'
+                                  ? Colors.purple.shade50
+                                  : sessionMode == 'hybrid'
+                                      ? Colors.indigo.shade50
+                                      : Colors.teal.shade50,
+                              borderRadius: BorderRadius.circular(6),
+                              border: Border.all(
+                                color: sessionMode == 'online'
+                                    ? Colors.purple.shade200
+                                    : sessionMode == 'hybrid'
+                                        ? Colors.indigo.shade200
+                                        : Colors.teal.shade200,
+                              ),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  sessionMode == 'online'
+                                      ? Icons.videocam_rounded
+                                      : sessionMode == 'hybrid'
+                                          ? Icons.devices_other_rounded
+                                          : Icons.location_on_rounded,
+                                  size: 13,
+                                  color: sessionMode == 'online'
+                                      ? Colors.purple.shade700
+                                      : sessionMode == 'hybrid'
+                                          ? Colors.indigo.shade700
+                                          : Colors.teal.shade700,
+                                ),
+                                const SizedBox(width: 4),
+                                Text(
+                                  'Mode: ${sessionMode.toUpperCase()}',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.bold,
+                                    color: sessionMode == 'online'
+                                        ? Colors.purple.shade800
+                                        : sessionMode == 'hybrid'
+                                            ? Colors.indigo.shade800
+                                            : Colors.teal.shade800,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                            decoration: BoxDecoration(
+                              color: Colors.blue.shade50,
+                              borderRadius: BorderRadius.circular(6),
+                              border: Border.all(color: Colors.blue.shade200),
+                            ),
+                            child: Text(
+                              'Columns: ${displayedAttrs.map((a) => a == "roll_number" ? "Roll No" : a == "phone" ? "Phone" : a == "rank" ? "Belt/Rank" : a).join(", ")}',
+                              style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Colors.blue.shade900),
+                            ),
+                          ),
+                          OutlinedButton.icon(
+                            style: OutlinedButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                              minimumSize: Size.zero,
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              side: const BorderSide(color: Color(0xFF1E40AF)),
+                            ),
+                            onPressed: () => _showSessionAttributesDialog(session),
+                            icon: const Icon(Icons.view_column_rounded, size: 14, color: Color(0xFF1E40AF)),
+                            label: const Text('Configure Attendance Columns', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFF1E40AF))),
+                          ),
+                        ],
                       ),
                     ],
                   ),
@@ -870,7 +1127,7 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
                 final student = filtered[idx];
                 final sId = student['id'].toString();
                 final isPresent = _tempAttendanceStatus[sId] == 'present';
-                final isOnline = student['is_online'] == true;
+                final isOnline = onlineStudentIds.contains(sId) || (sessionMode == 'online') || (student['is_online'] == true);
 
                 Map<String, dynamic>? studentLevel;
                 final lvlId = student['current_level_id'];
@@ -911,7 +1168,24 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
                           child: Text(studentLevel['name'].toString(), style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.amber.shade900)),
                         ),
                       ],
-                      if (isOnline) ...[
+                      if (sessionMode == 'hybrid') ...[
+                        const SizedBox(width: 6),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: isOnline ? Colors.purple.shade50 : Colors.teal.shade50,
+                            borderRadius: BorderRadius.circular(4),
+                          ),
+                          child: Text(
+                            isOnline ? 'ONLINE' : 'PHYSICAL',
+                            style: TextStyle(
+                              fontSize: 9,
+                              fontWeight: FontWeight.bold,
+                              color: isOnline ? Colors.purple.shade800 : Colors.teal.shade800,
+                            ),
+                          ),
+                        ),
+                      ] else if (isOnline) ...[
                         const SizedBox(width: 6),
                         Container(
                           padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
@@ -921,12 +1195,36 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
                       ],
                     ],
                   ),
-                  subtitle: Text(
-                    [
-                      if (displayedAttrs.contains('phone') && student['phone'] != null) student['phone'],
-                      student['email'] ?? '',
-                    ].where((e) => e.toString().isNotEmpty).join(' • '),
-                    style: const TextStyle(fontSize: 12),
+                  subtitle: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        [
+                          if (displayedAttrs.contains('phone') && student['phone'] != null) student['phone'],
+                          student['email'] ?? '',
+                        ].where((e) => e.toString().isNotEmpty).join(' • '),
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                      if (student['custom_data'] is Map) ...[
+                        Builder(builder: (ctx) {
+                          final cd = Map<String, dynamic>.from(student['custom_data'] as Map);
+                          final extraAttrs = <String>[];
+                          for (final k in displayedAttrs) {
+                            if (cd.containsKey(k) && cd[k] != null && cd[k].toString().isNotEmpty) {
+                              extraAttrs.add('$k: ${cd[k]}');
+                            }
+                          }
+                          if (extraAttrs.isEmpty) return const SizedBox.shrink();
+                          return Padding(
+                            padding: const EdgeInsets.only(top: 2),
+                            child: Text(
+                              extraAttrs.join(' • '),
+                              style: TextStyle(fontSize: 11, color: Colors.blueGrey.shade700, fontStyle: FontStyle.italic),
+                            ),
+                          );
+                        }),
+                      ],
+                    ],
                   ),
                   trailing: Row(
                     mainAxisSize: MainAxisSize.min,
@@ -1053,6 +1351,134 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
     );
   }
 
+  // Configure which attributes to display in today's attendance table
+  void _showSessionAttributesDialog(Map<String, dynamic> session) {
+    final currentConfig = _getSessionAttendanceConfig(session);
+    final displayed = List<String>.from(currentConfig['displayed_attributes'] ?? ['name', 'roll_number', 'phone']);
+    bool setAsFutureDefault = true;
+
+    final customAttrs = List<Map<String, dynamic>>.from(_registrationConfig['custom_attributes'] ?? []);
+
+    showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          title: Row(
+            children: [
+              const Icon(Icons.view_column_rounded, color: Color(0xFF1E40AF)),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('Attendance Display Columns', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                    Text('For session: ${session['title'] ?? 'Session'} (${session['session_date']})',
+                        style: TextStyle(fontSize: 11, color: Colors.blueGrey.shade600)),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          content: SingleChildScrollView(
+            child: SizedBox(
+              width: 440,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Choose which student attributes and details appear in the attendance table for this session:',
+                    style: TextStyle(fontSize: 12, color: Colors.black87),
+                  ),
+                  const SizedBox(height: 14),
+
+                  CheckboxListTile(
+                    dense: true,
+                    title: const Text('Show Roll Number', style: TextStyle(fontSize: 13)),
+                    subtitle: const Text('Display roll number tag next to student name', style: TextStyle(fontSize: 11)),
+                    value: displayed.contains('roll_number'),
+                    onChanged: (val) {
+                      setDialogState(() {
+                        val == true ? displayed.add('roll_number') : displayed.remove('roll_number');
+                      });
+                    },
+                  ),
+                  CheckboxListTile(
+                    dense: true,
+                    title: const Text('Show Phone Number', style: TextStyle(fontSize: 13)),
+                    subtitle: const Text('Display contact number in student subtitle', style: TextStyle(fontSize: 11)),
+                    value: displayed.contains('phone'),
+                    onChanged: (val) {
+                      setDialogState(() {
+                        val == true ? displayed.add('phone') : displayed.remove('phone');
+                      });
+                    },
+                  ),
+                  CheckboxListTile(
+                    dense: true,
+                    title: const Text('Show Progression Rank / Level', style: TextStyle(fontSize: 13)),
+                    subtitle: const Text('Display belt/rank badge and promotion dropdown', style: TextStyle(fontSize: 11)),
+                    value: displayed.contains('rank'),
+                    onChanged: (val) {
+                      setDialogState(() {
+                        val == true ? displayed.add('rank') : displayed.remove('rank');
+                      });
+                    },
+                  ),
+                  ...customAttrs.map((attr) {
+                    final attrName = attr['name']?.toString() ?? '';
+                    return CheckboxListTile(
+                      dense: true,
+                      title: Text('Show $attrName (Custom)', style: const TextStyle(fontSize: 13)),
+                      value: displayed.contains(attrName),
+                      onChanged: (val) {
+                        setDialogState(() {
+                          val == true ? displayed.add(attrName) : displayed.remove(attrName);
+                        });
+                      },
+                    );
+                  }),
+
+                  const SizedBox(height: 14),
+                  const Divider(),
+                  const SizedBox(height: 6),
+
+                  CheckboxListTile(
+                    dense: true,
+                    activeColor: const Color(0xFF1E40AF),
+                    title: const Text('Set as default template for upcoming classes', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
+                    subtitle: const Text('Future sessions will inherit these displayed columns automatically.', style: TextStyle(fontSize: 11)),
+                    value: setAsFutureDefault,
+                    onChanged: (val) => setDialogState(() => setAsFutureDefault = val ?? true),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF1E40AF), foregroundColor: Colors.white),
+              onPressed: () async {
+                Navigator.pop(ctx);
+                final updatedConfig = Map<String, dynamic>.from(currentConfig);
+                updatedConfig['displayed_attributes'] = displayed;
+
+                await _saveSessionAttendanceConfig(
+                  session: session,
+                  updatedConfig: updatedConfig,
+                  updateBatchDefault: setAsFutureDefault,
+                );
+              },
+              child: const Text('Save Columns'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   // ==========================================
   // CARD 1: ADD STUDENT / TEACHER
   // ==========================================
@@ -1106,12 +1532,30 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
                       '${t['can_add_teachers'] ? 'Add Teachers, ' : ''}'
                       '${t['can_add_students'] ? 'Add Students, ' : ''}'
                       '${t['can_edit_saved_attendance'] ? 'Edit Attendance' : 'View Attendance'}'),
-                  trailing: IconButton(
-                    icon: const Icon(Icons.delete_outline, color: Colors.grey),
-                    onPressed: () async {
-                      await supabase.from('batch_teachers').delete().eq('id', t['id']);
-                      _fetchBatchData();
-                    },
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      IconButton(
+                        icon: const Icon(Icons.key_rounded, size: 20, color: Color(0xFF1E40AF)),
+                        tooltip: 'Copy Login Credentials (Email & Password)',
+                        onPressed: () {
+                          final email = t['email'] ?? '';
+                          final pass = t['password'] ?? 'N/A';
+                          final text = 'Teacher Login Credentials:\nEmail: $email\nPassword: $pass\nBatch: ${widget.batch['name']}';
+                          Clipboard.setData(ClipboardData(text: text));
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(content: Text('Credentials for ${t['full_name']} copied to clipboard! 📋')),
+                          );
+                        },
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.delete_outline, color: Colors.grey),
+                        onPressed: () async {
+                          await supabase.from('batch_teachers').delete().eq('id', t['id']);
+                          _fetchBatchData();
+                        },
+                      ),
+                    ],
                   ),
                 );
               },
@@ -1135,16 +1579,117 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
               separatorBuilder: (ctx, idx) => const Divider(height: 1),
               itemBuilder: (ctx, idx) {
                 final s = _students[idx];
+                Map<String, dynamic>? studentLevel;
+                final lvlId = s['current_level_id'];
+                if (lvlId != null) {
+                  for (final l in _levels) {
+                    if (l['id'] == lvlId) {
+                      studentLevel = l;
+                      break;
+                    }
+                  }
+                }
+
                 return ListTile(
                   leading: CircleAvatar(child: Text((s['full_name'] ?? 'S')[0].toUpperCase())),
-                  title: Text(s['full_name'] ?? 'Student', style: const TextStyle(fontWeight: FontWeight.bold)),
+                  title: Row(
+                    children: [
+                      Text(s['full_name'] ?? 'Student', style: const TextStyle(fontWeight: FontWeight.bold)),
+                      if (studentLevel != null) ...[
+                        const SizedBox(width: 8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: Colors.amber.shade100,
+                            borderRadius: BorderRadius.circular(6),
+                            border: Border.all(color: Colors.amber.shade300),
+                          ),
+                          child: Text(
+                            '🎖️ #${studentLevel['level_order']} ${studentLevel['name']}',
+                            style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.amber.shade900),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
                   subtitle: Text('Email: ${s['email']} • Roll: ${s['roll_number'] ?? 'N/A'} • Phone: ${s['phone'] ?? 'N/A'}'),
-                  trailing: IconButton(
-                    icon: const Icon(Icons.delete_outline, color: Colors.grey),
-                    onPressed: () async {
-                      await supabase.from('students').delete().eq('id', s['id']);
-                      _fetchBatchData();
-                    },
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (_levels.isNotEmpty)
+                        Container(
+                          margin: const EdgeInsets.only(right: 8),
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: Colors.amber.shade50,
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(color: Colors.amber.shade300),
+                          ),
+                          child: DropdownButtonHideUnderline(
+                            child: DropdownButton<String?>(
+                              value: s['current_level_id']?.toString(),
+                              hint: const Text('Assign Rank', style: TextStyle(fontSize: 12, color: Colors.amber)),
+                              style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.amber.shade900),
+                              items: [
+                                const DropdownMenuItem<String?>(
+                                  value: null,
+                                  child: Text('No Rank', style: TextStyle(color: Colors.grey, fontSize: 12)),
+                                ),
+                                ..._levels.map((lvl) {
+                                  return DropdownMenuItem<String?>(
+                                    value: lvl['id'].toString(),
+                                    child: Text('#${lvl['level_order']} ${lvl['name']}', style: const TextStyle(fontSize: 12)),
+                                  );
+                                }),
+                              ],
+                              onChanged: (newLevelId) async {
+                                setState(() {
+                                  s['current_level_id'] = newLevelId;
+                                });
+                                try {
+                                  await supabase.from('students').update({
+                                    'current_level_id': newLevelId,
+                                  }).eq('id', s['id']);
+                                  if (mounted) {
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(
+                                        content: Text('Updated rank for ${s['full_name']}! 🎖️ (Default carried forward)'),
+                                        duration: const Duration(seconds: 2),
+                                      ),
+                                    );
+                                  }
+                                } catch (e) {
+                                  if (mounted) {
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(content: Text('Failed to update rank: $e'), backgroundColor: Colors.red),
+                                    );
+                                  }
+                                }
+                              },
+                            ),
+                          ),
+                        ),
+                      IconButton(
+                        icon: const Icon(Icons.key_rounded, size: 20, color: Color(0xFF1E40AF)),
+                        tooltip: 'Copy Login Credentials (Email & Password)',
+                        onPressed: () {
+                          final email = s['email'] ?? '';
+                          final pass = s['password'] ?? 'N/A';
+                          final text = 'Student Login Credentials:\nEmail: $email\nPassword: $pass\nBatch: ${widget.batch['name']}';
+                          Clipboard.setData(ClipboardData(text: text));
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(content: Text('Credentials for ${s['full_name']} copied! Send to student via WhatsApp/Email 📋')),
+                          );
+                        },
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.delete_outline, color: Colors.grey),
+                        onPressed: () async {
+                          await supabase.from('students').delete().eq('id', s['id']);
+                          _fetchBatchData();
+                        },
+                      ),
+                    ],
                   ),
                 );
               },
@@ -1154,81 +1699,264 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
     );
   }
 
-  // Add Student Dialog (respecting config)
+  // Add Student Dialog (Config Register controls fields & Hybrid student mode)
   void _showAddStudentDialog() {
     final nameCtrl = TextEditingController();
     final emailCtrl = TextEditingController();
+    final passwordCtrl = TextEditingController(text: _generateRandomPassword('Student'));
+    bool showPassword = false;
     final phoneCtrl = TextEditingController();
     final rollCtrl = TextEditingController();
+    final dobCtrl = TextEditingController();
+    final addrCtrl = TextEditingController();
     final customData = <String, dynamic>{};
+
+    final batchMode = (_registrationConfig['attendance_mode'] ?? widget.batch['class_mode'] ?? 'physical').toString();
+    final isHybrid = batchMode == 'hybrid';
+    bool studentIsOnline = batchMode == 'online'; // in hybrid, default to physical (false)
+
+    final collectRank = _registrationConfig['collect_rank'] == true;
+    String? selectedRankId = (_levels.isNotEmpty && collectRank) ? _levels.first['id']?.toString() : null;
 
     final customAttrs = List<Map<String, dynamic>>.from(_registrationConfig['custom_attributes'] ?? []);
 
     showDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Add Student to Batch'),
-        content: SingleChildScrollView(
-          child: SizedBox(
-            width: 440,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: 'Full Name *')),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: emailCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'Email Address (Permanent Primary Key 🔑) *',
-                    helperText: 'Default unique identifier for the student',
-                  ),
-                ),
-                if (_registrationConfig['collect_roll_number'] == true) ...[
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          title: const Text('Add Student to Batch'),
+          content: SingleChildScrollView(
+            child: SizedBox(
+              width: 440,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: 'Full Name *')),
                   const SizedBox(height: 12),
-                  TextField(controller: rollCtrl, decoration: const InputDecoration(labelText: 'Roll Number')),
-                ],
-                if (_registrationConfig['collect_phone'] == true) ...[
-                  const SizedBox(height: 12),
-                  TextField(controller: phoneCtrl, decoration: const InputDecoration(labelText: 'Phone Number')),
-                ],
-                ...customAttrs.map((attr) {
-                  final key = attr['name']?.toString() ?? '';
-                  return Padding(
-                    padding: const EdgeInsets.only(top: 12),
-                    child: TextField(
-                      decoration: InputDecoration(labelText: key),
-                      onChanged: (val) => customData[key] = val.trim(),
+                  TextField(
+                    controller: emailCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Email Address (Permanent Primary Key 🔑) *',
+                      helperText: 'Default unique identifier for the student',
                     ),
-                  );
-                }),
-              ],
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: passwordCtrl,
+                          obscureText: !showPassword,
+                          decoration: InputDecoration(
+                            labelText: 'Initial Password (for Student Login) *',
+                            helperText: 'Admin can set or auto-generate a password',
+                            suffixIcon: IconButton(
+                              icon: Icon(showPassword ? Icons.visibility_off : Icons.visibility, size: 20),
+                              tooltip: showPassword ? 'Hide Password' : 'Show Password',
+                              onPressed: () => setDialogState(() => showPassword = !showPassword),
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Padding(
+                        padding: const EdgeInsets.only(top: 8.0),
+                        child: Row(
+                          children: [
+                            IconButton.filledTonal(
+                              tooltip: 'Generate Random Password 🎲',
+                              icon: const Icon(Icons.casino_rounded, size: 20),
+                              onPressed: () {
+                                setDialogState(() {
+                                  passwordCtrl.text = _generateRandomPassword('Student');
+                                });
+                              },
+                            ),
+                            const SizedBox(width: 4),
+                            IconButton.filledTonal(
+                              tooltip: 'Copy Password to Clipboard 📋',
+                              icon: const Icon(Icons.copy_rounded, size: 20),
+                              onPressed: () {
+                                final pass = passwordCtrl.text.trim();
+                                if (pass.isNotEmpty) {
+                                  Clipboard.setData(ClipboardData(text: pass));
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    const SnackBar(content: Text('Student password copied to clipboard! 📋'), duration: Duration(seconds: 2)),
+                                  );
+                                }
+                              },
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+
+                  // 🔀 Hybrid Mode: Dropdown to choose whether this student attends Physically or Online!
+                  if (isHybrid) ...[
+                    const SizedBox(height: 14),
+                    InputDecorator(
+                      decoration: const InputDecoration(
+                        labelText: 'Attendance Mode for This Student *',
+                        border: OutlineInputBorder(),
+                        prefixIcon: Icon(Icons.cast_for_education_rounded),
+                      ),
+                      child: DropdownButtonHideUnderline(
+                        child: DropdownButton<bool>(
+                          value: studentIsOnline,
+                          isDense: true,
+                          isExpanded: true,
+                          items: const [
+                            DropdownMenuItem(value: false, child: Text('🏢 Physical (Attends In-Person)')),
+                            DropdownMenuItem(value: true, child: Text('💻 Online (Attends via Google Meet)')),
+                          ],
+                          onChanged: (val) {
+                            if (val != null) setDialogState(() => studentIsOnline = val);
+                          },
+                        ),
+                      ),
+                    ),
+                  ],
+
+                  // 🎖️ Progression Rank Dropdown (if enabled in Config Register)
+                  if (collectRank && _levels.isNotEmpty) ...[
+                    const SizedBox(height: 14),
+                    InputDecorator(
+                      decoration: const InputDecoration(
+                        labelText: 'Starting Progression / Rank *',
+                        border: OutlineInputBorder(),
+                        prefixIcon: Icon(Icons.military_tech_rounded, color: Colors.amber),
+                        helperText: 'Default rank for this student (carried forward to each session)',
+                      ),
+                      child: DropdownButtonHideUnderline(
+                        child: DropdownButton<String?>(
+                          value: selectedRankId,
+                          isDense: true,
+                          isExpanded: true,
+                          items: [
+                            const DropdownMenuItem<String?>(
+                              value: null,
+                              child: Text('No Rank / Unranked', style: TextStyle(color: Colors.grey)),
+                            ),
+                            ..._levels.map((lvl) {
+                              return DropdownMenuItem<String?>(
+                                value: lvl['id'].toString(),
+                                child: Row(
+                                  children: [
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                      decoration: BoxDecoration(
+                                        color: Colors.amber.shade100,
+                                        borderRadius: BorderRadius.circular(4),
+                                      ),
+                                      child: Text(
+                                        '#${lvl['level_order']}',
+                                        style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.amber.shade900),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Text(lvl['name'] ?? '', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                                  ],
+                                ),
+                              );
+                            }),
+                          ],
+                          onChanged: (val) {
+                            setDialogState(() {
+                              selectedRankId = val;
+                            });
+                          },
+                        ),
+                      ),
+                    ),
+                  ],
+
+                  if (_registrationConfig['collect_roll_number'] == true) ...[
+                    const SizedBox(height: 12),
+                    TextField(controller: rollCtrl, decoration: const InputDecoration(labelText: 'Roll Number')),
+                  ],
+                  if (_registrationConfig['collect_phone'] == true) ...[
+                    const SizedBox(height: 12),
+                    TextField(controller: phoneCtrl, decoration: const InputDecoration(labelText: 'Phone Number')),
+                  ],
+                  if (_registrationConfig['collect_dob'] == true) ...[
+                    const SizedBox(height: 12),
+                    TextField(controller: dobCtrl, decoration: const InputDecoration(labelText: 'Date of Birth (YYYY-MM-DD)')),
+                  ],
+                  if (_registrationConfig['collect_address'] == true) ...[
+                    const SizedBox(height: 12),
+                    TextField(controller: addrCtrl, decoration: const InputDecoration(labelText: 'Physical Address')),
+                  ],
+                  ...customAttrs.map((attr) {
+                    final key = attr['name']?.toString() ?? '';
+                    return Padding(
+                      padding: const EdgeInsets.only(top: 12),
+                      child: TextField(
+                        decoration: InputDecoration(labelText: key),
+                        onChanged: (val) => customData[key] = val.trim(),
+                      ),
+                    );
+                  }),
+                ],
+              ),
             ),
           ),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-          ElevatedButton(
-            onPressed: () async {
-              final name = nameCtrl.text.trim();
-              final email = emailCtrl.text.trim();
-              if (name.isEmpty || email.isEmpty) return;
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF1E40AF), foregroundColor: Colors.white),
+              onPressed: () async {
+                final name = nameCtrl.text.trim();
+                final email = emailCtrl.text.trim();
+                if (name.isEmpty || email.isEmpty) return;
 
-              Navigator.pop(ctx);
-              await supabase.from('students').insert({
-                'organization_id': widget.organization['id'],
-                'batch_id': widget.batch['id'],
-                'full_name': name,
-                'email': email,
-                'phone': phoneCtrl.text.trim(),
-                'roll_number': rollCtrl.text.trim(),
-                'custom_data': customData,
-                'enrollment_status': 'active',
-              });
-              _fetchBatchData();
-            },
-            child: const Text('Enroll Student'),
-          ),
-        ],
+                Navigator.pop(ctx);
+                final inserted = await supabase.from('students').insert({
+                  'organization_id': widget.organization['id'],
+                  'batch_id': widget.batch['id'],
+                  'full_name': name,
+                  'email': email,
+                  'password': passwordCtrl.text.trim().isNotEmpty ? passwordCtrl.text.trim() : _generateRandomPassword('Student'),
+                  'phone': phoneCtrl.text.trim(),
+                  'roll_number': rollCtrl.text.trim(),
+                  'current_level_id': selectedRankId,
+                  'is_online': isHybrid ? studentIsOnline : (batchMode == 'online'),
+                  'custom_data': {
+                    ...customData,
+                    if (dobCtrl.text.trim().isNotEmpty) 'dob': dobCtrl.text.trim(),
+                    if (addrCtrl.text.trim().isNotEmpty) 'address': addrCtrl.text.trim(),
+                  },
+                  'enrollment_status': 'active',
+                }).select().maybeSingle();
+
+                // If a session is currently active/selected, immediately add student into that session
+                if (_selectedSession != null && inserted != null) {
+                  final newStudentId = inserted['id'].toString();
+                  _tempAttendanceStatus[newStudentId] = 'absent';
+                  try {
+                    final sessionConfig = _getSessionAttendanceConfig(_selectedSession);
+                    await supabase.from('attendance_records').upsert({
+                      'session_id': _selectedSession!['id'],
+                      'batch_id': widget.batch['id'],
+                      'organization_id': widget.organization['id'],
+                      'student_id': newStudentId,
+                      'session_date': _selectedSession!['session_date'].toString(),
+                      'status': 'absent',
+                      'verification_mode': sessionConfig['attendance_mode'] ?? 'physical',
+                      'marked_at': DateTime.now().toIso8601String(),
+                    }, onConflict: 'student_id, session_date, batch_id');
+                  } catch (_) {}
+                }
+
+                _fetchBatchData();
+              },
+              child: const Text('Enroll Student'),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -1237,6 +1965,8 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
   void _showAddTeacherDialog() {
     final nameCtrl = TextEditingController();
     final emailCtrl = TextEditingController();
+    final passwordCtrl = TextEditingController(text: _generateRandomPassword('Teacher'));
+    bool showPassword = false;
     final phoneCtrl = TextEditingController();
     bool canAddTeachers = false;
     bool canAddStudents = true;
@@ -1258,6 +1988,58 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
                   TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: 'Teacher Name *')),
                   const SizedBox(height: 12),
                   TextField(controller: emailCtrl, decoration: const InputDecoration(labelText: 'Email Address *')),
+                  const SizedBox(height: 12),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: passwordCtrl,
+                          obscureText: !showPassword,
+                          decoration: InputDecoration(
+                            labelText: 'Initial Password (for Teacher Login) *',
+                            helperText: 'Admin can set or auto-generate a password',
+                            suffixIcon: IconButton(
+                              icon: Icon(showPassword ? Icons.visibility_off : Icons.visibility, size: 20),
+                              tooltip: showPassword ? 'Hide Password' : 'Show Password',
+                              onPressed: () => setDialogState(() => showPassword = !showPassword),
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Padding(
+                        padding: const EdgeInsets.only(top: 8.0),
+                        child: Row(
+                          children: [
+                            IconButton.filledTonal(
+                              tooltip: 'Generate Random Password 🎲',
+                              icon: const Icon(Icons.casino_rounded, size: 20),
+                              onPressed: () {
+                                setDialogState(() {
+                                  passwordCtrl.text = _generateRandomPassword('Teacher');
+                                });
+                              },
+                            ),
+                            const SizedBox(width: 4),
+                            IconButton.filledTonal(
+                              tooltip: 'Copy Password to Clipboard 📋',
+                              icon: const Icon(Icons.copy_rounded, size: 20),
+                              onPressed: () {
+                                final pass = passwordCtrl.text.trim();
+                                if (pass.isNotEmpty) {
+                                  Clipboard.setData(ClipboardData(text: pass));
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    const SnackBar(content: Text('Teacher password copied to clipboard! 📋'), duration: Duration(seconds: 2)),
+                                  );
+                                }
+                              },
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
                   const SizedBox(height: 12),
                   TextField(controller: phoneCtrl, decoration: const InputDecoration(labelText: 'Phone Number')),
                   const SizedBox(height: 18),
@@ -1300,6 +2082,7 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
                   'batch_id': widget.batch['id'],
                   'full_name': name,
                   'email': email,
+                  'password': passwordCtrl.text.trim().isNotEmpty ? passwordCtrl.text.trim() : _generateRandomPassword('Teacher'),
                   'phone': phoneCtrl.text.trim(),
                   'can_add_teachers': canAddTeachers,
                   'can_add_students': canAddStudents,
@@ -1317,11 +2100,13 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
   }
 
   // ==========================================
-  // CARD 2: CONFIGURE ATTENDANCE
+  // CARD 2: CONFIGURE ATTENDANCE (ONLY DECIDES ATTRIBUTES TO SHOW)
   // ==========================================
   Widget _buildConfigureAttendanceCard() {
-    String currentMode = _attendanceConfig['attendance_mode'] ?? 'physical';
-    List<String> displayed = List<String>.from(_attendanceConfig['displayed_attributes'] ?? ['name', 'roll_number', 'phone']);
+    final hasSession = _selectedSession != null;
+    final activeConfig = _getSessionAttendanceConfig(_selectedSession);
+    List<String> displayed = List<String>.from(activeConfig['displayed_attributes'] ?? ['name', 'roll_number', 'phone']);
+    final customAttrs = List<Map<String, dynamic>>.from(_registrationConfig['custom_attributes'] ?? []);
 
     return Card(
       elevation: 0,
@@ -1332,97 +2117,128 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text('Configure Attendance Mode', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+            // Context Banner
+            Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: hasSession ? const Color(0xFFEFF6FF) : Colors.grey.shade100,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: hasSession ? const Color(0xFFBFDBFE) : Colors.grey.shade300),
+              ),
+              child: Row(
+                children: [
+                  Icon(
+                    hasSession ? Icons.event_note_rounded : Icons.tune_rounded,
+                    color: hasSession ? const Color(0xFF1E40AF) : Colors.blueGrey,
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          hasSession
+                              ? 'Active Session: "${_selectedSession!['title']}" (${_selectedSession!['session_date']})'
+                              : 'Batch Attendance Columns Template',
+                          style: TextStyle(
+                            fontWeight: FontWeight.bold,
+                            color: hasSession ? const Color(0xFF1E40AF) : Colors.blueGrey.shade900,
+                            fontSize: 13,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          hasSession
+                              ? 'Select which attributes to display while marking attendance for this class. It will also default forward to tomorrow.'
+                              : 'No session selected. Changes saved here become the default displayed attributes for future classes.',
+                          style: const TextStyle(fontSize: 12, color: Colors.black87),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 20),
+
+            const Text('Attendance Display Attributes', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
             const SizedBox(height: 6),
-            const Text('Choose how attendance is recorded for this batch:'),
+            const Text('Toggle the columns and details to display next to student names in the attendance sheet:'),
             const SizedBox(height: 16),
 
-            // Mode Selector
-            DropdownButtonFormField<String>(
-              initialValue: currentMode,
-              decoration: const InputDecoration(labelText: 'Attendance Mode', border: OutlineInputBorder()),
-              items: const [
-                DropdownMenuItem(value: 'physical', child: Text('Physical (Manual entry by Teacher/Admin)')),
-                DropdownMenuItem(value: 'online', child: Text('Online (Auto-marked when clicking Google Meet link)')),
-                DropdownMenuItem(value: 'hybrid', child: Text('Hybrid (Choose specific online students)')),
-              ],
-              onChanged: (val) {
-                if (val != null) {
-                  setState(() => _attendanceConfig['attendance_mode'] = val);
-                }
-              },
-            ),
-            const SizedBox(height: 24),
-
-            // If Hybrid: Select which students are Online
-            if (_attendanceConfig['attendance_mode'] == 'hybrid') ...[
-              const Text('Hybrid Designation: Choose Online Students', style: TextStyle(fontWeight: FontWeight.bold)),
-              const SizedBox(height: 6),
-              const Text('Students marked Online will auto-record attendance via Meet link; physical students will be marked manually:'),
-              const SizedBox(height: 10),
-              ..._students.map((st) {
-                final isOnline = st['is_online'] == true;
-                return CheckboxListTile(
-                  title: Text(st['full_name'] ?? 'Student'),
-                  subtitle: Text(st['email'] ?? ''),
-                  value: isOnline,
-                  onChanged: (checked) async {
-                    await supabase.from('students').update({'is_online': checked}).eq('id', st['id']);
-                    _fetchBatchData();
-                  },
-                );
-              }),
-              const SizedBox(height: 24),
-            ],
-
-            // Display Attributes in Attendance
-            const Text('Attributes Displayed While Marking Attendance:', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
-            const SizedBox(height: 6),
-            const Text('Toggle the columns to display next to the student name in the attendance sheet:'),
-            const SizedBox(height: 10),
             CheckboxListTile(
               title: const Text('Show Roll Number'),
+              subtitle: const Text('Display student roll number tag in attendance row'),
               value: displayed.contains('roll_number'),
               onChanged: (val) {
                 setState(() {
                   val == true ? displayed.add('roll_number') : displayed.remove('roll_number');
-                  _attendanceConfig['displayed_attributes'] = displayed;
+                  activeConfig['displayed_attributes'] = displayed;
                 });
               },
             ),
             CheckboxListTile(
               title: const Text('Show Phone Number'),
+              subtitle: const Text('Display contact number in student subtitle'),
               value: displayed.contains('phone'),
               onChanged: (val) {
                 setState(() {
                   val == true ? displayed.add('phone') : displayed.remove('phone');
-                  _attendanceConfig['displayed_attributes'] = displayed;
+                  activeConfig['displayed_attributes'] = displayed;
                 });
               },
             ),
             CheckboxListTile(
               title: const Text('Show Progression Rank / Level'),
+              subtitle: const Text('Display belt/rank badge and interactive rank selector'),
               value: displayed.contains('rank'),
               onChanged: (val) {
                 setState(() {
                   val == true ? displayed.add('rank') : displayed.remove('rank');
-                  _attendanceConfig['displayed_attributes'] = displayed;
+                  activeConfig['displayed_attributes'] = displayed;
                 });
               },
             ),
-            const SizedBox(height: 20),
+            ...customAttrs.map((attr) {
+              final attrName = attr['name']?.toString() ?? '';
+              return CheckboxListTile(
+                title: Text('Show $attrName (Custom)'),
+                value: displayed.contains(attrName),
+                onChanged: (val) {
+                  setState(() {
+                    val == true ? displayed.add(attrName) : displayed.remove(attrName);
+                    activeConfig['displayed_attributes'] = displayed;
+                  });
+                },
+              );
+            }),
+            const SizedBox(height: 24),
             ElevatedButton(
+              style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF1E40AF), foregroundColor: Colors.white),
               onPressed: () async {
-                await supabase.from('batches').update({
-                  'attendance_config': _attendanceConfig,
-                }).eq('id', widget.batch['id']);
-                if (mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Attendance configuration saved! ✅')),
+                activeConfig['displayed_attributes'] = displayed;
+
+                if (hasSession) {
+                  await _saveSessionAttendanceConfig(
+                    session: _selectedSession!,
+                    updatedConfig: activeConfig,
+                    updateBatchDefault: true,
                   );
+                } else {
+                  await supabase.from('batches').update({
+                    'attendance_config': activeConfig,
+                  }).eq('id', widget.batch['id']);
+                  setState(() {
+                    _attendanceConfig = Map<String, dynamic>.from(activeConfig);
+                  });
+                  if (mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Attendance display attributes saved! ✅')),
+                    );
+                  }
                 }
               },
-              child: const Text('Save Attendance Configuration'),
+              child: Text(hasSession ? 'Save & Apply to Session (and Future Default)' : 'Save Batch Attendance Attributes'),
             ),
           ],
         ),
@@ -1435,6 +2251,9 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
   // ==========================================
   Widget _buildConfigureRegistrationCard() {
     final customAttrs = List<Map<String, dynamic>>.from(_registrationConfig['custom_attributes'] ?? []);
+    String currentMode = (_registrationConfig['attendance_mode'] ?? widget.batch['class_mode'] ?? 'physical').toString();
+    String meetingUrl = (_registrationConfig['meeting_url'] ?? widget.batch['online_meeting_url'] ?? '').toString();
+    final meetCtrl = TextEditingController(text: meetingUrl);
 
     return Card(
       elevation: 0,
@@ -1445,10 +2264,120 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text('Configure Student Registration Form', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+            const Text('Class Delivery & Registration Configuration', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
             const SizedBox(height: 6),
-            const Text('Specify what details to collect when students register for this batch:'),
-            const SizedBox(height: 18),
+            const Text('Configure the attendance delivery mode for this batch and the student registration form:'),
+            const SizedBox(height: 20),
+
+            // 1. CLASS DELIVERY MODE SECTION
+            const Text('1. Class Delivery Mode', style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
+            const SizedBox(height: 6),
+            const Text('Select how this batch is conducted:'),
+            const SizedBox(height: 12),
+            InputDecorator(
+              decoration: const InputDecoration(
+                labelText: 'Delivery Mode',
+                border: OutlineInputBorder(),
+                prefixIcon: Icon(Icons.class_outlined),
+              ),
+              child: DropdownButtonHideUnderline(
+                child: DropdownButton<String>(
+                  value: currentMode,
+                  isDense: true,
+                  isExpanded: true,
+                  items: const [
+                    DropdownMenuItem(value: 'physical', child: Text('🏢 Physical (In-Person Class Only)')),
+                    DropdownMenuItem(value: 'online', child: Text('💻 Online (Google Meet Link Only)')),
+                    DropdownMenuItem(value: 'hybrid', child: Text('🔀 Hybrid (Students can attend physically or online)')),
+                  ],
+                  onChanged: (val) {
+                    if (val != null) {
+                      setState(() {
+                        currentMode = val;
+                        _registrationConfig['attendance_mode'] = val;
+                        widget.batch['class_mode'] = val;
+                        if (val == 'physical') {
+                          meetCtrl.clear();
+                          _registrationConfig.remove('meeting_url');
+                        }
+                      });
+                    }
+                  },
+                ),
+              ),
+            ),
+
+            if (currentMode == 'physical') ...[
+              const SizedBox(height: 10),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                decoration: BoxDecoration(
+                  color: Colors.green.shade50,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: Colors.green.shade200),
+                ),
+                child: const Row(
+                  children: [
+                    Icon(Icons.check_circle_outline_rounded, color: Colors.green, size: 16),
+                    SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Physical Mode: 100% in-person. No Google Meet link required.',
+                        style: TextStyle(fontSize: 12, color: Colors.green, fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+
+            if (currentMode == 'online' || currentMode == 'hybrid') ...[
+              const SizedBox(height: 14),
+              TextField(
+                controller: meetCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Google Meet / Meeting Link',
+                  hintText: 'https://meet.google.com/xyz-abc-def',
+                  border: OutlineInputBorder(),
+                  prefixIcon: Icon(Icons.videocam_outlined),
+                ),
+                onChanged: (val) => _registrationConfig['meeting_url'] = val.trim(),
+              ),
+            ],
+
+            if (currentMode == 'hybrid') ...[
+              const SizedBox(height: 10),
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: Colors.indigo.shade50,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: Colors.indigo.shade200),
+                ),
+                child: const Row(
+                  children: [
+                    Icon(Icons.info_outline_rounded, color: Colors.indigo, size: 18),
+                    SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        'Hybrid Mode: When adding students, you will choose whether each student is Physical or Online via Google Meet.',
+                        style: TextStyle(fontSize: 12, color: Colors.indigo, fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+
+            const SizedBox(height: 24),
+            const Divider(),
+            const SizedBox(height: 16),
+
+            // 2. STUDENT REGISTRATION DETAILS SECTION
+            const Text('2. Student Registration Form Fields', style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
+            const SizedBox(height: 6),
+            const Text('Specify what details to collect when enrolling students into this batch:'),
+            const SizedBox(height: 14),
 
             // Email: Permanent Primary Key
             Container(
@@ -1475,6 +2404,20 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
 
             // Standard Field Toggles
             SwitchListTile(
+              title: const Text('Collect / Provide Roll Number'),
+              value: _registrationConfig['collect_roll_number'] == true,
+              onChanged: (val) => setState(() => _registrationConfig['collect_roll_number'] = val),
+            ),
+            if (_registrationConfig['collect_roll_number'] == true)
+              Padding(
+                padding: const EdgeInsets.only(left: 16.0),
+                child: CheckboxListTile(
+                  title: const Text('Also use Roll Number as a Primary Key identifier', style: TextStyle(fontSize: 13)),
+                  value: _registrationConfig['roll_number_as_id'] == true,
+                  onChanged: (val) => setState(() => _registrationConfig['roll_number_as_id'] = val),
+                ),
+              ),
+            SwitchListTile(
               title: const Text('Collect Phone Number'),
               value: _registrationConfig['collect_phone'] == true,
               onChanged: (val) => setState(() => _registrationConfig['collect_phone'] = val),
@@ -1490,21 +2433,40 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
               onChanged: (val) => setState(() => _registrationConfig['collect_address'] = val),
             ),
             SwitchListTile(
-              title: const Text('Collect / Provide Roll Number'),
-              value: _registrationConfig['collect_roll_number'] == true,
-              onChanged: (val) => setState(() => _registrationConfig['collect_roll_number'] = val),
+              title: const Text('Assign Progression / Rank on Enrollment'),
+              subtitle: const Text('When enabled, allows choosing the student\'s starting Rank / Belt from a dropdown in Add Student.'),
+              secondary: const Icon(Icons.military_tech_rounded, color: Colors.amber),
+              value: _registrationConfig['collect_rank'] == true,
+              onChanged: (val) => setState(() => _registrationConfig['collect_rank'] = val),
             ),
-            if (_registrationConfig['collect_roll_number'] == true)
+            if (_registrationConfig['collect_rank'] == true)
               Padding(
-                padding: const EdgeInsets.only(left: 16.0),
-                child: CheckboxListTile(
-                  title: const Text('Also use Roll Number as a Primary Key identifier', style: TextStyle(fontSize: 13)),
-                  value: _registrationConfig['roll_number_as_id'] == true,
-                  onChanged: (val) => setState(() => _registrationConfig['roll_number_as_id'] = val),
+                padding: const EdgeInsets.only(left: 16.0, right: 16.0, bottom: 8.0),
+                child: Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: Colors.amber.shade50,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: Colors.amber.shade200),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.info_outline_rounded, color: Colors.amber, size: 18),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          _levels.isNotEmpty
+                              ? 'Configured Ranks (${_levels.length}): ${_levels.map((l) => "#${l['level_order']} ${l['name']}").join("  →  ")}\nThis selected rank becomes the student\'s default rank and automatically carries forward each session.'
+                              : 'No progression levels found for this studio. You can configure ranks in Studio Levels.',
+                          style: TextStyle(fontSize: 12, color: Colors.amber.shade900, fontWeight: FontWeight.w500),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
 
-            const SizedBox(height: 24),
+            const SizedBox(height: 20),
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
@@ -1539,13 +2501,20 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
 
             const SizedBox(height: 24),
             ElevatedButton(
+              style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF1E40AF), foregroundColor: Colors.white),
               onPressed: () async {
+                _registrationConfig['attendance_mode'] = currentMode;
+                _registrationConfig['meeting_url'] = currentMode == 'physical' ? '' : meetCtrl.text.trim();
+
                 await supabase.from('batches').update({
+                  'class_mode': currentMode,
+                  'online_meeting_url': currentMode == 'physical' ? null : meetCtrl.text.trim(),
                   'registration_config': _registrationConfig,
                 }).eq('id', widget.batch['id']);
+
                 if (mounted) {
                   ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Registration configuration saved! ✅')),
+                    const SnackBar(content: Text('Registration & Delivery Mode configuration saved! ✅')),
                   );
                 }
               },
