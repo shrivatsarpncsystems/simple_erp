@@ -78,6 +78,62 @@ class _OwnerDashboardScreenState extends State<OwnerDashboardScreen> {
     }
   }
 
+  static String _formatDate(DateTime dt) {
+    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    return '${dt.day} ${months[dt.month - 1]} ${dt.year}';
+  }
+
+  static String _formatDateString(String? str) {
+    if (str == null || str.isEmpty) return 'Not set';
+    final parsed = DateTime.tryParse(str);
+    if (parsed == null) return str;
+    return _formatDate(parsed);
+  }
+
+  static String _calculateRemainingTime(DateTime now, DateTime endDate) {
+    final nowDate = DateTime(now.year, now.month, now.day);
+    final targetDate = DateTime(endDate.year, endDate.month, endDate.day);
+
+    if (targetDate.isBefore(nowDate)) {
+      final daysAgo = nowDate.difference(targetDate).inDays;
+      return daysAgo == 0 ? 'Ends today' : 'Term ended ($daysAgo d ago)';
+    }
+    if (targetDate.isAtSameMomentAs(nowDate)) {
+      return 'Ends today';
+    }
+
+    int months = 0;
+    DateTime temp = nowDate;
+
+    while (true) {
+      int nextYear = temp.year;
+      int nextMonth = temp.month + 1;
+      if (nextMonth > 12) {
+        nextYear++;
+        nextMonth = 1;
+      }
+      final daysInNextMonth = DateTime(nextYear, nextMonth + 1, 0).day;
+      final targetDay = temp.day > daysInNextMonth ? daysInNextMonth : temp.day;
+      final nextDate = DateTime(nextYear, nextMonth, targetDay);
+
+      if (nextDate.isAfter(targetDate)) {
+        break;
+      }
+      temp = nextDate;
+      months++;
+    }
+
+    final days = targetDate.difference(temp).inDays;
+    final parts = <String>[];
+    if (months > 0) {
+      parts.add('$months mo${months != 1 ? "s" : ""}');
+    }
+    if (days > 0 || months == 0) {
+      parts.add('$days d');
+    }
+    return '${parts.join(", ")} left';
+  }
+
   // Dialog to create or edit a batch with multi-select Days & Time Picker (no forced cap 30)
   void _showBatchDialog(String batchLabel, {Map<String, dynamic>? batch}) {
     final isEditing = batch != null;
@@ -86,6 +142,14 @@ class _OwnerDashboardScreenState extends State<OwnerDashboardScreen> {
       text: batch?['max_capacity'] != null ? batch!['max_capacity'].toString() : '',
     );
     String classMode = batch?['class_mode'] ?? 'physical';
+
+    final now = DateTime.now();
+    DateTime startDate = (isEditing && batch['start_date'] != null)
+        ? (DateTime.tryParse(batch['start_date'].toString()) ?? DateTime(now.year, now.month, now.day))
+        : DateTime(now.year, now.month, now.day);
+    DateTime endDate = (isEditing && batch['end_date'] != null)
+        ? (DateTime.tryParse(batch['end_date'].toString()) ?? DateTime(startDate.year + 1, startDate.month, startDate.day))
+        : DateTime(startDate.year + 1, startDate.month, startDate.day);
 
     // Parse existing days or default to Mon, Wed, Fri
     final Set<String> allDays = {'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'};
@@ -236,7 +300,108 @@ class _OwnerDashboardScreenState extends State<OwnerDashboardScreen> {
                   ),
                   const SizedBox(height: 18),
 
-                  // 4. Max Student Capacity (Admin decides, optional)
+                  // 4. Batch Term (Start Date & End Date - default 1 year)
+                  Text(
+                    'Batch Term / Duration (Start & End Date):',
+                    style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13, color: Colors.grey.shade800),
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          style: OutlinedButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                            side: BorderSide(color: Colors.grey.shade400),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                          ),
+                          icon: const Icon(Icons.calendar_today_rounded, size: 16, color: Color(0xFF1E40AF)),
+                          label: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Text('Start Date', style: TextStyle(fontSize: 10, color: Colors.grey)),
+                              Text(
+                                _formatDate(startDate),
+                                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.black87),
+                              ),
+                            ],
+                          ),
+                          onPressed: () async {
+                            final picked = await showDatePicker(
+                              context: ctx,
+                              initialDate: startDate,
+                              firstDate: DateTime(2020),
+                              lastDate: DateTime(2040),
+                            );
+                            if (picked != null) {
+                              setDialogState(() {
+                                startDate = picked;
+                                if (endDate.isBefore(startDate)) {
+                                  endDate = DateTime(startDate.year + 1, startDate.month, startDate.day);
+                                }
+                              });
+                            }
+                          },
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      const Icon(Icons.arrow_forward_rounded, size: 14, color: Colors.blueGrey),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          style: OutlinedButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                            side: BorderSide(color: Colors.grey.shade400),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                          ),
+                          icon: const Icon(Icons.event_available_rounded, size: 16, color: Color(0xFF1E40AF)),
+                          label: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Text('End Date (1 Year)', style: TextStyle(fontSize: 10, color: Colors.grey)),
+                              Text(
+                                _formatDate(endDate),
+                                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.black87),
+                              ),
+                            ],
+                          ),
+                          onPressed: () async {
+                            final picked = await showDatePicker(
+                              context: ctx,
+                              initialDate: endDate.isAfter(startDate) ? endDate : startDate,
+                              firstDate: startDate,
+                              lastDate: DateTime(2045),
+                            );
+                            if (picked != null) {
+                              setDialogState(() => endDate = picked);
+                            }
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFEFF6FF),
+                      borderRadius: BorderRadius.circular(6),
+                      border: Border.all(color: const Color(0xFFBFDBFE)),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.hourglass_top_rounded, size: 14, color: Color(0xFF1E40AF)),
+                        const SizedBox(width: 6),
+                        Text(
+                          '⏳ ${_calculateRemainingTime(DateTime.now(), endDate)} remaining',
+                          style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFF1E40AF)),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 18),
+
+                  // 5. Max Student Capacity (Admin decides, optional)
                   TextField(
                     controller: capacityController,
                     keyboardType: TextInputType.number,
@@ -275,6 +440,9 @@ class _OwnerDashboardScreenState extends State<OwnerDashboardScreen> {
                 final timeStr = selectedTime.format(ctx);
                 final scheduleDesc = '$daysStr • $timeStr';
 
+                final startStr = '${startDate.year.toString().padLeft(4, '0')}-${startDate.month.toString().padLeft(2, '0')}-${startDate.day.toString().padLeft(2, '0')}';
+                final endStr = '${endDate.year.toString().padLeft(4, '0')}-${endDate.month.toString().padLeft(2, '0')}-${endDate.day.toString().padLeft(2, '0')}';
+
                 Navigator.pop(ctx);
 
                 try {
@@ -284,6 +452,8 @@ class _OwnerDashboardScreenState extends State<OwnerDashboardScreen> {
                       'schedule_description': scheduleDesc,
                       'class_mode': classMode,
                       'max_capacity': maxCap,
+                      'start_date': startStr,
+                      'end_date': endStr,
                     }).eq('id', batch['id']);
 
                     if (mounted) {
@@ -299,6 +469,8 @@ class _OwnerDashboardScreenState extends State<OwnerDashboardScreen> {
                       'schedule_description': scheduleDesc,
                       'class_mode': classMode,
                       'max_capacity': maxCap,
+                      'start_date': startStr,
+                      'end_date': endStr,
                     });
 
                     if (mounted) {
@@ -875,6 +1047,10 @@ class _OwnerDashboardScreenState extends State<OwnerDashboardScreen> {
               final b = _batches[idx];
               final mode = (b['class_mode'] ?? 'physical').toString();
               final capacity = b['max_capacity'];
+              final startStr = b['start_date']?.toString();
+              final endStr = b['end_date']?.toString();
+              DateTime? endDt = endStr != null ? DateTime.tryParse(endStr) : null;
+              final remainingText = endDt != null ? _calculateRemainingTime(DateTime.now(), endDt) : null;
 
               return Card(
                 elevation: 0,
@@ -892,9 +1068,49 @@ class _OwnerDashboardScreenState extends State<OwnerDashboardScreen> {
                     ),
                   ),
                   title: Text(b['name'] ?? 'Unnamed Batch', style: const TextStyle(fontWeight: FontWeight.bold)),
-                  subtitle: Text(
-                    '${b['schedule_description'] ?? 'No schedule'} • Mode: ${mode.toUpperCase()} • Cap: ${capacity ?? 'Unlimited'}',
-                    style: TextStyle(color: Colors.grey.shade700, fontSize: 13),
+                  subtitle: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '${b['schedule_description'] ?? 'No schedule'} • Mode: ${mode.toUpperCase()} • Cap: ${capacity ?? 'Unlimited'}',
+                        style: TextStyle(color: Colors.grey.shade700, fontSize: 13),
+                      ),
+                      if (startStr != null && endStr != null) ...[
+                        const SizedBox(height: 6),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 4,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFEFF6FF),
+                                borderRadius: BorderRadius.circular(4),
+                                border: Border.all(color: Colors.blue.shade200),
+                              ),
+                              child: Text(
+                                '📅 ${_formatDateString(startStr)} → ${_formatDateString(endStr)}',
+                                style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFF1E40AF)),
+                              ),
+                            ),
+                            if (remainingText != null)
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                                decoration: BoxDecoration(
+                                  color: Colors.green.shade50,
+                                  borderRadius: BorderRadius.circular(4),
+                                  border: Border.all(color: Colors.green.shade200),
+                                ),
+                                child: Text(
+                                  '⏳ $remainingText',
+                                  style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.green.shade800),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ],
+                    ],
                   ),
                   trailing: Row(
                     mainAxisSize: MainAxisSize.min,
