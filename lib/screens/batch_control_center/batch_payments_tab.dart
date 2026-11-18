@@ -1,4 +1,6 @@
-﻿part of '../batch_control_center_screen.dart';
+// ignore_for_file: invalid_use_of_protected_member
+
+part of '../batch_control_center_screen.dart';
 
 extension BatchPaymentsTabPart on _BatchControlCenterScreenState {
   // ==========================================
@@ -210,7 +212,7 @@ extension BatchPaymentsTabPart on _BatchControlCenterScreenState {
                       final newConfig = Map<String, dynamic>.from(_feeConfig);
                       newConfig['plans'] = updatedPlans;
                       await supabase.from('batches').update({'fee_config': newConfig}).eq('id', widget.batch['id']);
-                      setState(() => _feeConfig = newConfig);
+                      updateState(() => _feeConfig = newConfig);
                       setPlanDlgState(() {});
                     },
                   ),
@@ -278,7 +280,7 @@ extension BatchPaymentsTabPart on _BatchControlCenterScreenState {
                                       final newConfig = Map<String, dynamic>.from(_feeConfig);
                                       newConfig['plans'] = updatedPlans;
                                       await supabase.from('batches').update({'fee_config': newConfig}).eq('id', widget.batch['id']);
-                                      setState(() => _feeConfig = newConfig);
+                                      updateState(() => _feeConfig = newConfig);
                                       setPlanDlgState(() {});
                                     },
                                   );
@@ -292,7 +294,7 @@ extension BatchPaymentsTabPart on _BatchControlCenterScreenState {
                                   final newConfig = Map<String, dynamic>.from(_feeConfig);
                                   newConfig['plans'] = updatedPlans;
                                   await supabase.from('batches').update({'fee_config': newConfig}).eq('id', widget.batch['id']);
-                                  setState(() => _feeConfig = newConfig);
+                                  updateState(() => _feeConfig = newConfig);
                                   setPlanDlgState(() {});
                                 },
                               ),
@@ -992,7 +994,7 @@ extension BatchPaymentsTabPart on _BatchControlCenterScreenState {
                               .eq('batch_id', widget.batch['id']);
 
                           if (mounted) {
-                            setState(() {
+                            updateState(() {
                               _feeRecords = (updatedFeeData as List).map((e) => Map<String, dynamic>.from(e as Map)).toList();
                             });
                             Navigator.pop(ctx);
@@ -1386,7 +1388,7 @@ extension BatchPaymentsTabPart on _BatchControlCenterScreenState {
   Widget _buildFilterChip(String filter, String label) {
     final isSelected = _paymentFilterStatus == filter;
     return InkWell(
-      onTap: () => setState(() => _paymentFilterStatus = filter),
+      onTap: () => updateState(() => _paymentFilterStatus = filter),
       borderRadius: BorderRadius.circular(16),
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),

@@ -1,4 +1,6 @@
-﻿part of '../batch_control_center_screen.dart';
+// ignore_for_file: invalid_use_of_protected_member
+
+part of '../batch_control_center_screen.dart';
 
 extension BatchRosterTabPart on _BatchControlCenterScreenState {
   // ==========================================
@@ -174,7 +176,7 @@ extension BatchRosterTabPart on _BatchControlCenterScreenState {
     }
     try {
       await supabase.from('batches').update({'max_capacity': newCap}).eq('id', widget.batch['id']);
-      setState(() {
+      updateState(() {
         _batchCapacity = newCap;
         widget.batch['max_capacity'] = newCap;
       });
@@ -596,7 +598,7 @@ extension BatchRosterTabPart on _BatchControlCenterScreenState {
                                 }),
                               ],
                               onChanged: (newLevelId) async {
-                                setState(() {
+                                updateState(() {
                                   s['current_level_id'] = newLevelId;
                                 });
                                 try {

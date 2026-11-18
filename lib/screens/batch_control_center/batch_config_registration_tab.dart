@@ -1,4 +1,6 @@
-﻿part of '../batch_control_center_screen.dart';
+// ignore_for_file: invalid_use_of_protected_member
+
+part of '../batch_control_center_screen.dart';
 
 extension BatchConfigRegistrationTabPart on _BatchControlCenterScreenState {
   // ==========================================
@@ -47,7 +49,7 @@ extension BatchConfigRegistrationTabPart on _BatchControlCenterScreenState {
                   ],
                   onChanged: (val) {
                     if (val != null) {
-                      setState(() {
+                      updateState(() {
                         currentMode = val;
                         _registrationConfig['attendance_mode'] = val;
                         widget.batch['class_mode'] = val;
@@ -162,7 +164,7 @@ extension BatchConfigRegistrationTabPart on _BatchControlCenterScreenState {
               title: const Text('Collect / Provide Roll Number'),
               value: _registrationConfig['collect_roll_number'] == true,
               onChanged: (val) {
-                setState(() {
+                updateState(() {
                   _registrationConfig['collect_roll_number'] = val;
                   if (!val) {
                     _registrationConfig['roll_number_as_id'] = false;
@@ -181,7 +183,7 @@ extension BatchConfigRegistrationTabPart on _BatchControlCenterScreenState {
                     if (val == true) {
                       _onToggleRollNumberAsPrimaryKey();
                     } else {
-                      setState(() => _registrationConfig['roll_number_as_id'] = false);
+                      updateState(() => _registrationConfig['roll_number_as_id'] = false);
                     }
                   },
                 ),
@@ -189,24 +191,24 @@ extension BatchConfigRegistrationTabPart on _BatchControlCenterScreenState {
             SwitchListTile(
               title: const Text('Collect Phone Number'),
               value: _registrationConfig['collect_phone'] == true,
-              onChanged: (val) => setState(() => _registrationConfig['collect_phone'] = val),
+              onChanged: (val) => updateState(() => _registrationConfig['collect_phone'] = val),
             ),
             SwitchListTile(
               title: const Text('Collect Date of Birth'),
               value: _registrationConfig['collect_dob'] == true,
-              onChanged: (val) => setState(() => _registrationConfig['collect_dob'] = val),
+              onChanged: (val) => updateState(() => _registrationConfig['collect_dob'] = val),
             ),
             SwitchListTile(
               title: const Text('Collect Physical Address'),
               value: _registrationConfig['collect_address'] == true,
-              onChanged: (val) => setState(() => _registrationConfig['collect_address'] = val),
+              onChanged: (val) => updateState(() => _registrationConfig['collect_address'] = val),
             ),
             SwitchListTile(
               title: const Text('Assign Progression / Level on Enrollment'),
               subtitle: const Text('When enabled, allows choosing the student\'s starting Progression / Level from a dropdown in Add Student.'),
               secondary: const Icon(Icons.military_tech_rounded, color: Colors.amber),
               value: _registrationConfig['collect_rank'] == true,
-              onChanged: (val) => setState(() => _registrationConfig['collect_rank'] = val),
+              onChanged: (val) => updateState(() => _registrationConfig['collect_rank'] = val),
             ),
             if (_registrationConfig['collect_rank'] == true)
               Padding(
@@ -259,7 +261,7 @@ extension BatchConfigRegistrationTabPart on _BatchControlCenterScreenState {
                   trailing: IconButton(
                     icon: const Icon(Icons.delete_outline, color: Colors.grey),
                     onPressed: () {
-                      setState(() {
+                      updateState(() {
                         customAttrs.remove(attr);
                         _registrationConfig['custom_attributes'] = customAttrs;
                       });
@@ -341,7 +343,7 @@ extension BatchConfigRegistrationTabPart on _BatchControlCenterScreenState {
                 Navigator.pop(ctx);
                 final list = List<Map<String, dynamic>>.from(_registrationConfig['custom_attributes'] ?? []);
                 list.add({'name': name, 'type': type});
-                setState(() => _registrationConfig['custom_attributes'] = list);
+                updateState(() => _registrationConfig['custom_attributes'] = list);
               },
               child: const Text('Add Attribute'),
             ),

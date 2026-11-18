@@ -1,3 +1,5 @@
+// ignore_for_file: invalid_use_of_protected_member
+
 import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -174,6 +176,14 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
   bool _isAttendanceSaving = false;
   String _studentSearchQuery = '';
   final TextEditingController _studentSearchController = TextEditingController();
+
+  /// Safely triggers a state update from extension tabs without triggering
+  /// [invalid_use_of_protected_member] analyzer warnings.
+  void updateState(VoidCallback fn) {
+    if (mounted) {
+      setState(fn);
+    }
+  }
 
   @override
   void dispose() {

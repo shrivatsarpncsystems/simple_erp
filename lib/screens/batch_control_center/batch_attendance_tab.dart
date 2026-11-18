@@ -1,4 +1,6 @@
-﻿part of '../batch_control_center_screen.dart';
+// ignore_for_file: invalid_use_of_protected_member
+
+part of '../batch_control_center_screen.dart';
 
 extension BatchAttendanceTabPart on _BatchControlCenterScreenState {
   // ==========================================
@@ -254,7 +256,7 @@ extension BatchAttendanceTabPart on _BatchControlCenterScreenState {
                           icon: const Icon(Icons.done_all_rounded, size: 14, color: Colors.green),
                           label: const Text('All Present', style: TextStyle(fontSize: 11, color: Colors.green, fontWeight: FontWeight.bold)),
                           onPressed: () {
-                            setState(() {
+                            updateState(() {
                               for (final st in _students) {
                                 _tempAttendanceStatus[st['id'].toString()] = 'present';
                               }
@@ -271,7 +273,7 @@ extension BatchAttendanceTabPart on _BatchControlCenterScreenState {
                           icon: const Icon(Icons.remove_done_rounded, size: 14, color: Colors.red),
                           label: const Text('All Absent', style: TextStyle(fontSize: 11, color: Colors.red, fontWeight: FontWeight.bold)),
                           onPressed: () {
-                            setState(() {
+                            updateState(() {
                               for (final st in _students) {
                                 _tempAttendanceStatus[st['id'].toString()] = 'absent';
                               }
@@ -326,7 +328,7 @@ extension BatchAttendanceTabPart on _BatchControlCenterScreenState {
                     tooltip: 'Clear search',
                     onPressed: () {
                       _studentSearchController.clear();
-                      setState(() => _studentSearchQuery = '');
+                      updateState(() => _studentSearchQuery = '');
                     },
                   )
                 : null,
@@ -334,7 +336,7 @@ extension BatchAttendanceTabPart on _BatchControlCenterScreenState {
             fillColor: Colors.white,
             border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide(color: Colors.grey.shade300)),
           ),
-          onChanged: (val) => setState(() => _studentSearchQuery = val.trim()),
+          onChanged: (val) => updateState(() => _studentSearchQuery = val.trim()),
         ),
         const SizedBox(height: 16),
 
@@ -352,7 +354,7 @@ extension BatchAttendanceTabPart on _BatchControlCenterScreenState {
                     const Text('No students enrolled in this batch yet.'),
                     const SizedBox(height: 12),
                     ElevatedButton.icon(
-                      onPressed: () => setState(() => _activeCard = 1),
+                      onPressed: () => updateState(() => _activeCard = 1),
                       icon: const Icon(Icons.person_add_rounded),
                       label: const Text('Add Student'),
                     ),
@@ -527,7 +529,7 @@ extension BatchAttendanceTabPart on _BatchControlCenterScreenState {
                                 }),
                               ],
                               onChanged: (newLevelId) async {
-                                setState(() {
+                                updateState(() {
                                   student['current_level_id'] = newLevelId;
                                 });
                                 try {
@@ -559,7 +561,7 @@ extension BatchAttendanceTabPart on _BatchControlCenterScreenState {
                       // 2. Tap to toggle Present / Absent
                       InkWell(
                         onTap: () {
-                          setState(() {
+                          updateState(() {
                             _tempAttendanceStatus[sId] = isPresent ? 'absent' : 'present';
                           });
                         },

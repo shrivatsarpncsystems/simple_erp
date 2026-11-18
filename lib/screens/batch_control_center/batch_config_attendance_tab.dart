@@ -1,4 +1,6 @@
-﻿part of '../batch_control_center_screen.dart';
+// ignore_for_file: invalid_use_of_protected_member
+
+part of '../batch_control_center_screen.dart';
 
 extension BatchConfigAttendanceTabPart on _BatchControlCenterScreenState {
   // ==========================================
@@ -20,7 +22,7 @@ extension BatchConfigAttendanceTabPart on _BatchControlCenterScreenState {
   }
 
   void _toggleAttendanceAttribute(String attr, bool enable) {
-    setState(() {
+    updateState(() {
       if (_selectedSession != null) {
         final config = Map<String, dynamic>.from(
           _selectedSession!['attendance_config'] is Map
@@ -201,7 +203,7 @@ extension BatchConfigAttendanceTabPart on _BatchControlCenterScreenState {
                     ),
                   ),
                   TextButton(
-                    onPressed: () => setState(() => _activeCard = 3),
+                    onPressed: () => updateState(() => _activeCard = 3),
                     child: const Text('Go to Config Register ➔', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF1E40AF))),
                   ),
                 ],
@@ -234,7 +236,7 @@ extension BatchConfigAttendanceTabPart on _BatchControlCenterScreenState {
                     'attendance_config': newConfig,
                   }).eq('id', widget.batch['id']);
 
-                  setState(() {
+                  updateState(() {
                     _attendanceConfig = newConfig;
                   });
 
@@ -257,7 +259,7 @@ extension BatchConfigAttendanceTabPart on _BatchControlCenterScreenState {
   void _onToggleRollNumberAsPrimaryKey() {
     // 1. If no students are enrolled yet, it is completely valid to enable
     if (_students.isEmpty) {
-      setState(() => _registrationConfig['roll_number_as_id'] = true);
+      updateState(() => _registrationConfig['roll_number_as_id'] = true);
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Roll Number enabled as Primary Key! 🔑')),
       );
@@ -382,7 +384,7 @@ extension BatchConfigAttendanceTabPart on _BatchControlCenterScreenState {
     }
 
     // All clear!
-    setState(() => _registrationConfig['roll_number_as_id'] = true);
+    updateState(() => _registrationConfig['roll_number_as_id'] = true);
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(content: Text('All enrolled students validated! Roll Number enabled as Primary Key 🔑')),
     );
