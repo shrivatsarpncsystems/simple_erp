@@ -78,7 +78,8 @@ class _OwnerDashboardScreenState extends State<OwnerDashboardScreen> {
     }
   }
 
-  static String _formatDate(DateTime dt) {
+  static String _formatDate(DateTime? dt) {
+    if (dt == null) return 'Not set';
     const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
     return '${dt.day} ${months[dt.month - 1]} ${dt.year}';
   }
@@ -90,8 +91,10 @@ class _OwnerDashboardScreenState extends State<OwnerDashboardScreen> {
     return _formatDate(parsed);
   }
 
-  static String _calculateRemainingTime(DateTime now, DateTime endDate) {
-    final nowDate = DateTime(now.year, now.month, now.day);
+  static String _calculateRemainingTime(DateTime? now, DateTime? endDate) {
+    if (endDate == null) return 'Duration not set';
+    final safeNow = now ?? DateTime.now();
+    final nowDate = DateTime(safeNow.year, safeNow.month, safeNow.day);
     final targetDate = DateTime(endDate.year, endDate.month, endDate.day);
 
     if (targetDate.isBefore(nowDate)) {
