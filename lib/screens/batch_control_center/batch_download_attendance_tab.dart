@@ -99,7 +99,7 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
             // 2. Title & Action Row (Fully Responsive)
             LayoutBuilder(
               builder: (context, headerConstraints) {
-                final isCompact = headerConstraints.maxWidth < 950;
+                final isCompact = headerConstraints.maxWidth < 1180;
                 final titleColumn = Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -128,6 +128,7 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
                                     ? 'Month-Wise Fee & Payment Status Report'
                                     : 'Master Attendance & Fee Combined Report'),
                             style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                            softWrap: true,
                           ),
                         ),
                       ],
@@ -216,7 +217,7 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
                   children: [
                     Expanded(child: titleColumn),
                     const SizedBox(width: 16),
-                    actionButtons,
+                    Flexible(child: actionButtons),
                   ],
                 );
               },
@@ -427,7 +428,7 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
             // 5. Legend & Search Bar (Responsive Layout)
             LayoutBuilder(
               builder: (context, legendConstraints) {
-                final isNarrow = legendConstraints.maxWidth < 950;
+                final isNarrow = legendConstraints.maxWidth < 1250;
                 final legendWidget = Wrap(
                   spacing: 10,
                   runSpacing: 8,
@@ -468,9 +469,9 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
                   return Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      legendWidget,
-                      const SizedBox(height: 12),
                       searchBox,
+                      const SizedBox(height: 12),
+                      legendWidget,
                     ],
                   );
                 }
@@ -522,22 +523,72 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
                       controller: _downloadTableHorizontalScrollController,
                       thumbVisibility: true,
                       trackVisibility: true,
-                      child: SingleChildScrollView(
-                        controller: _downloadTableHorizontalScrollController,
-                        scrollDirection: Axis.horizontal,
-                        child: ConstrainedBox(
-                          constraints: const BoxConstraints(minWidth: 800),
-                          child: DataTable(
-                            headingRowColor: WidgetStateProperty.all(const Color(0xFFF1F5F9)),
-                            dataRowMinHeight: 48,
-                            dataRowMaxHeight: 58,
-                            columnSpacing: 18,
-                            columns: _buildDataTableColumns(filteredSessions, filteredMonths, customAttrs, currentMode),
-                            rows: displayStudents.map((st) {
-                              return _buildDataTableRow(st, filteredSessions, filteredMonths, customAttrs, currentMode);
-                            }).toList(),
-                          ),
-                        ),
+                      child: Builder(
+                        builder: (context) {
+                          // Pre-indexes for instant O(1) table row construction
+                          final attendanceLookup = <String, Map<String, dynamic>>{};
+                          for (final r in _allBatchAttendance) {
+                            final sId = r['student_id']?.toString();
+                            if (sId == null) continue;
+                            final sessId = r['session_id'];
+                            if (sessId != null) attendanceLookup['$sId|$sessId'] = r;
+                            final sDate = r['session_date']?.toString();
+                            if (sDate != null) attendanceLookup['$sId|$sDate'] = r;
+                          }
+
+                          final feesByStudent = <String, List<Map<String, dynamic>>>{};
+                          for (final f in _feeRecords) {
+                            final sId = f['student_id']?.toString();
+                            if (sId != null) {
+                              (feesByStudent[sId] ??= []).add(f);
+                            }
+                          }
+                          for (final list in feesByStudent.values) {
+                            list.sort((a, b) {
+                              final aEnd = a['end_date']?.toString() ?? '';
+                              final bEnd = b['end_date']?.toString() ?? '';
+                              return bEnd.compareTo(aEnd);
+                            });
+                          }
+
+                          final levelNames = <dynamic, String>{
+                            for (final l in _levels) l['id']: (l['name'] ?? '-').toString(),
+                          };
+
+                          final joiningDates = <String, DateTime>{};
+                          for (final st in displayStudents) {
+                            final sId = st['id'].toString();
+                            joiningDates[sId] = _getStudentJoiningDate(st);
+                          }
+
+                          return SingleChildScrollView(
+                            controller: _downloadTableHorizontalScrollController,
+                            scrollDirection: Axis.horizontal,
+                            child: ConstrainedBox(
+                              constraints: const BoxConstraints(minWidth: 800),
+                              child: DataTable(
+                                headingRowColor: WidgetStateProperty.all(const Color(0xFFF1F5F9)),
+                                dataRowMinHeight: 48,
+                                dataRowMaxHeight: 58,
+                                columnSpacing: 18,
+                                columns: _buildDataTableColumns(filteredSessions, filteredMonths, customAttrs, currentMode),
+                                rows: displayStudents.map((st) {
+                                  return _buildDataTableRow(
+                                    st,
+                                    filteredSessions,
+                                    filteredMonths,
+                                    customAttrs,
+                                    currentMode,
+                                    attendanceLookup: attendanceLookup,
+                                    feesByStudent: feesByStudent,
+                                    levelNames: levelNames,
+                                    joiningDates: joiningDates,
+                                  );
+                                }).toList(),
+                              ),
+                            ),
+                          );
+                        },
                       ),
                     ),
                   ),
@@ -606,8 +657,10 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
   Map<String, dynamic> _getStudentMonthlyFeeStatus({
     required Map<String, dynamic> student,
     required DateTime monthDate,
+    DateTime? precomputedJoiningDate,
+    List<Map<String, dynamic>>? precomputedStudentFees,
   }) {
-    final jDate = _getStudentJoiningDate(student);
+    final jDate = precomputedJoiningDate ?? _getStudentJoiningDate(student);
     final monthStart = DateTime(monthDate.year, monthDate.month, 1);
     final monthEnd = DateTime(monthDate.year, monthDate.month + 1, 0);
 
@@ -625,7 +678,7 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
 
     // 2. Check if student has an active fee plan covering this month
     final sId = student['id'].toString();
-    final studentFees = _feeRecords.where((f) => f['student_id']?.toString() == sId).toList();
+    final studentFees = precomputedStudentFees ?? _feeRecords.where((f) => f['student_id']?.toString() == sId).toList();
 
     Map<String, dynamic>? activeCoveringRecord;
     for (final rec in studentFees) {
@@ -659,14 +712,22 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
     }
 
     final status = (activeCoveringRecord['status'] ?? 'unpaid').toString().toLowerCase();
-    final total = (activeCoveringRecord['amount_total'] ?? activeCoveringRecord['total_amount'] ?? activeCoveringRecord['amount'] as num?)?.toDouble() ?? 0.0;
+    final total = (activeCoveringRecord['total_fee'] ??
+            activeCoveringRecord['amount_total'] ??
+            activeCoveringRecord['total_amount'] ??
+            activeCoveringRecord['amount'] ??
+            activeCoveringRecord['fee_amount'] as num?)
+        ?.toDouble() ?? 0.0;
     final paid = (activeCoveringRecord['amount_paid'] as num?)?.toDouble() ?? 0.0;
     var balance = (activeCoveringRecord['balance_due'] as num?)?.toDouble();
-    if (balance == null || (balance == 0.0 && status != 'paid')) {
+    if (balance == null || (balance <= 0.0 && status != 'paid')) {
       if (total > paid) {
         balance = total - paid;
-      } else if (status == 'pending' && total > 0) {
+      } else if (total > 0) {
         balance = total;
+      } else {
+        final defaultFee = (_feeConfig['amount'] as num?)?.toDouble() ?? 0.0;
+        if (defaultFee > 0) balance = defaultFee;
       }
     }
     balance ??= 0.0;
@@ -826,8 +887,12 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
     List<Map<String, dynamic>> filteredSessions,
     List<DateTime> filteredMonths,
     List<Map<String, dynamic>> customAttrs,
-    String reportMode,
-  ) {
+    String reportMode, {
+    Map<String, Map<String, dynamic>>? attendanceLookup,
+    Map<String, List<Map<String, dynamic>>>? feesByStudent,
+    Map<dynamic, String>? levelNames,
+    Map<String, DateTime>? joiningDates,
+  }) {
     final sId = st['id'].toString();
     final name = st['full_name'] ?? 'Student';
     final roll = st['roll_number'] ?? '-';
@@ -836,22 +901,27 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
     final customData = st['custom_data'] is Map ? Map<String, dynamic>.from(st['custom_data']) : <String, dynamic>{};
     final address = (customData['address'] ?? '-').toString();
     final dob = (st['date_of_birth'] ?? customData['dob'] ?? '-').toString();
-    final jDate = _getStudentJoiningDate(st);
+    final jDate = joiningDates?[sId] ?? _getStudentJoiningDate(st);
 
     String rankName = '-';
     final lvlId = st['current_level_id'];
     if (lvlId != null) {
-      final l = _levels.firstWhere((x) => x['id'] == lvlId, orElse: () => {});
-      if (l.isNotEmpty) rankName = l['name'] ?? '-';
+      if (levelNames != null) {
+        rankName = levelNames[lvlId] ?? '-';
+      } else {
+        final l = _levels.firstWhere((x) => x['id'] == lvlId, orElse: () => {});
+        if (l.isNotEmpty) rankName = l['name'] ?? '-';
+      }
     }
 
     // Active fee record for student
-    final studentFees = _feeRecords.where((f) => f['student_id']?.toString() == sId).toList();
-    studentFees.sort((a, b) {
-      final aEnd = a['end_date']?.toString() ?? '';
-      final bEnd = b['end_date']?.toString() ?? '';
-      return bEnd.compareTo(aEnd);
-    });
+    final studentFees = feesByStudent?[sId] ??
+        (_feeRecords.where((f) => f['student_id']?.toString() == sId).toList()
+          ..sort((a, b) {
+            final aEnd = a['end_date']?.toString() ?? '';
+            final bEnd = b['end_date']?.toString() ?? '';
+            return bEnd.compareTo(aEnd);
+          }));
     final activePlan = studentFees.isNotEmpty ? studentFees.first : null;
     final planName = activePlan?['plan_name'] ?? 'No Active Plan';
     final double totalStudentBalance = studentFees.fold(0.0, (acc, cur) => acc + ((cur['balance_due'] as num?)?.toDouble() ?? 0.0));
@@ -885,12 +955,14 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
         );
       } else {
         eligibleCount++;
-        final rec = _allBatchAttendance.firstWhere(
-          (r) =>
-              r['student_id']?.toString() == sId &&
-              (r['session_id'] == sess['id'] || r['session_date']?.toString() == sDateStr),
-          orElse: () => {},
-        );
+        final rec = attendanceLookup != null
+            ? (attendanceLookup['$sId|${sess['id']}'] ?? attendanceLookup['$sId|$sDateStr'] ?? const {})
+            : _allBatchAttendance.firstWhere(
+                (r) =>
+                    r['student_id']?.toString() == sId &&
+                    (r['session_id'] == sess['id'] || r['session_date']?.toString() == sDateStr),
+                orElse: () => {},
+              );
         final isP = rec['status'] == 'present';
         if (isP) presentCount++;
 
@@ -926,7 +998,12 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
     final List<DataCell> monthCells = [];
 
     for (final m in filteredMonths) {
-      final feeStatus = _getStudentMonthlyFeeStatus(student: st, monthDate: m);
+      final feeStatus = _getStudentMonthlyFeeStatus(
+        student: st,
+        monthDate: m,
+        precomputedJoiningDate: jDate,
+        precomputedStudentFees: studentFees,
+      );
       final code = feeStatus['code'];
       if (code == 'PAID') studentPaidMonths++;
       if (code == 'UNPAID') studentUnpaidMonths++;
@@ -953,7 +1030,10 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
         text = Colors.red.shade800;
       }
 
-      final double due = (feeStatus['balance_due'] as num?)?.toDouble() ?? 0.0;
+      var due = (feeStatus['balance_due'] as num?)?.toDouble() ?? 0.0;
+      if (due <= 0 && (code == 'PENDING' || code == 'PARTIAL')) {
+        due = (_feeConfig['amount'] as num?)?.toDouble() ?? 0.0;
+      }
       final bool showAmount = (code == 'PENDING' || code == 'PARTIAL') && due > 0;
       final String dueText = due == due.toInt() ? '₹${due.toInt()}' : '₹${due.toStringAsFixed(2)}';
 
@@ -1092,7 +1172,7 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
                 ? Container(
                     padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                     decoration: BoxDecoration(
-                      color: pct >= 75 ? Colors.green.shade50 : Colors.red.shade50,
+                      color: pct >= _attendanceHealthThreshold ? Colors.green.shade50 : Colors.red.shade50,
                       borderRadius: BorderRadius.circular(4),
                     ),
                     child: Text(
@@ -1100,7 +1180,7 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
                       style: TextStyle(
                         fontSize: 11,
                         fontWeight: FontWeight.bold,
-                        color: pct >= 75 ? Colors.green.shade900 : Colors.red.shade900,
+                        color: pct >= _attendanceHealthThreshold ? Colors.green.shade900 : Colors.red.shade900,
                       ),
                     ),
                   )
@@ -1428,6 +1508,36 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
 
     buffer.writeln(headers.join(','));
 
+    // Pre-indexes for instant O(1) CSV generation
+    final attendanceLookup = <String, Map<String, dynamic>>{};
+    for (final r in _allBatchAttendance) {
+      final sId = r['student_id']?.toString();
+      if (sId == null) continue;
+      final sessId = r['session_id'];
+      if (sessId != null) attendanceLookup['$sId|$sessId'] = r;
+      final sDate = r['session_date']?.toString();
+      if (sDate != null) attendanceLookup['$sId|$sDate'] = r;
+    }
+
+    final feesByStudent = <String, List<Map<String, dynamic>>>{};
+    for (final f in _feeRecords) {
+      final sId = f['student_id']?.toString();
+      if (sId != null) {
+        (feesByStudent[sId] ??= []).add(f);
+      }
+    }
+    for (final list in feesByStudent.values) {
+      list.sort((a, b) {
+        final aEnd = a['end_date']?.toString() ?? '';
+        final bEnd = b['end_date']?.toString() ?? '';
+        return bEnd.compareTo(aEnd);
+      });
+    }
+
+    final levelNames = <dynamic, String>{
+      for (final l in _levels) l['id']: (l['name'] ?? '-').toString(),
+    };
+
     // 2. Data rows
     for (final st in students) {
       final sId = st['id'].toString();
@@ -1441,20 +1551,10 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
       final jDate = _getStudentJoiningDate(st);
       final jDateStr = '${jDate.day} ${kMonthsShort[jDate.month - 1]} ${jDate.year}';
 
-      String rankName = '-';
-      final lvlId = st['current_level_id'];
-      if (lvlId != null) {
-        final l = _levels.firstWhere((x) => x['id'] == lvlId, orElse: () => {});
-        if (l.isNotEmpty) rankName = l['name'] ?? '-';
-      }
+      final rankName = (st['current_level_id'] != null) ? (levelNames[st['current_level_id']] ?? '-') : '-';
 
       // Fee data
-      final studentFees = _feeRecords.where((f) => f['student_id']?.toString() == sId).toList();
-      studentFees.sort((a, b) {
-        final aEnd = a['end_date']?.toString() ?? '';
-        final bEnd = b['end_date']?.toString() ?? '';
-        return bEnd.compareTo(aEnd);
-      });
+      final studentFees = feesByStudent[sId] ?? const [];
       final activePlan = studentFees.isNotEmpty ? studentFees.first : null;
       final planName = activePlan?['plan_name'] ?? 'No Plan';
       final double totalBalance = studentFees.fold(0.0, (acc, cur) => acc + ((cur['balance_due'] as num?)?.toDouble() ?? 0.0));
@@ -1473,12 +1573,7 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
           sessionCells.add('"NILL"');
         } else {
           eligibleCount++;
-          final rec = _allBatchAttendance.firstWhere(
-            (r) =>
-                r['student_id']?.toString() == sId &&
-                (r['session_id'] == sess['id'] || r['session_date']?.toString() == sDateStr),
-            orElse: () => {},
-          );
+          final rec = attendanceLookup['$sId|${sess['id']}'] ?? attendanceLookup['$sId|$sDateStr'] ?? const {};
           final isP = rec['status'] == 'present';
           if (isP) {
             presentCount++;
@@ -1498,7 +1593,12 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
       final List<String> monthCells = [];
 
       for (final m in months) {
-        final feeStatus = _getStudentMonthlyFeeStatus(student: st, monthDate: m);
+        final feeStatus = _getStudentMonthlyFeeStatus(
+          student: st,
+          monthDate: m,
+          precomputedJoiningDate: jDate,
+          precomputedStudentFees: studentFees,
+        );
         final code = feeStatus['code'];
         if (code == 'PAID') paidMonthsCount++;
         if (code == 'UNPAID') unpaidMonthsCount++;

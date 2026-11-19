@@ -524,6 +524,8 @@ extension _BatchRosterTabPart on _BatchControlCenterScreenState {
                   studentInitial = sName[0].toUpperCase();
                 }
 
+                final stStats = _getStudentAttendanceStats(s['id'].toString());
+
                 return ListTile(
                   leading: _HoverableAvatar(
                     label: studentInitial,
@@ -549,14 +551,13 @@ extension _BatchRosterTabPart on _BatchControlCenterScreenState {
                         ),
                       ],
                       const SizedBox(width: 8),
-                      _buildAttendanceBadge(_getStudentAttendanceStats(s['id'].toString())),
+                      _buildAttendanceBadge(stStats),
                     ],
                   ),
                   subtitle: Builder(builder: (ctx) {
                     final cd = s['custom_data'] is Map ? Map<String, dynamic>.from(s['custom_data'] as Map) : <String, dynamic>{};
                     final dob = s['date_of_birth'] ?? cd['dob'];
                     final addr = cd['address'];
-                    final stStats = _getStudentAttendanceStats(s['id'].toString());
                     final parts = <String>[
                       'Email: ${s['email']}',
                       if (s['roll_number'] != null) 'Roll: ${s['roll_number']}',

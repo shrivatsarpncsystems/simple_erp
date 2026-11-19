@@ -74,6 +74,7 @@ class BatchControlCenterScreen extends StatefulWidget {
 class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
   // Navigation / Active View: 0 = Take Attendance / Active Session, 1 = Add Student / Teacher, 2 = Configure Attendance, 3 = Config Register
   int _activeCard = 0;
+  final Set<int> _loadedTabs = {0};
   bool _isLoading = true;
 
   // Batch Configuration Cache (backed by safe getters to be 100% resilient across Hot Reloads & state updates)
@@ -88,10 +89,19 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
       'attendance_mode': widget.batch['class_mode'] ?? 'physical',
       'displayed_attributes': ['name', 'phone', 'rank'],
       'online_student_ids': <String>[],
+      'attendance_threshold': 75,
     };
   }
   set _attendanceConfig(Map<String, dynamic> val) {
     _attendanceConfigInternal = val;
+  }
+
+  int get _attendanceHealthThreshold {
+    final cfg = _attendanceConfig['attendance_threshold'];
+    if (cfg is num) {
+      return cfg.toInt().clamp(1, 100);
+    }
+    return 75; // Default 75%
   }
 
   Map<String, dynamic>? _registrationConfigInternal;
@@ -172,7 +182,56 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
 
   List<Map<String, dynamic>>? _allBatchAttendanceInternal;
   List<Map<String, dynamic>> get _allBatchAttendance => _allBatchAttendanceInternal ??= [];
-  set _allBatchAttendance(List<Map<String, dynamic>> val) => _allBatchAttendanceInternal = val;
+  set _allBatchAttendance(List<Map<String, dynamic>> val) {
+    _allBatchAttendanceInternal = val;
+    _attendedCountCache = null;
+  }
+
+  Map<String, int>? _attendedCountCache;
+  Map<String, int> get _studentAttendedCountMap {
+    if (_attendedCountCache != null) return _attendedCountCache!;
+    final map = <String, int>{};
+    for (final r in _allBatchAttendance) {
+      final st = (r['status'] ?? '').toString().toLowerCase();
+      if (st == 'present' || st == 'late') {
+        final sId = r['student_id']?.toString();
+        if (sId != null) {
+          map[sId] = (map[sId] ?? 0) + 1;
+        }
+      }
+    }
+    return _attendedCountCache = map;
+  }
+
+  Map<String, DateTime>? _studentJoiningDateCache;
+  Map<String, Map<String, dynamic>>? _studentLatestFeePlanCache;
+
+  // Global in-memory cache across batch screens for instant 0ms loads
+  static final Map<String, Map<String, dynamic>> _globalBatchDataCache = {};
+
+  // Tab widget caches for instant 0ms tab switching
+  Widget? _cachedAttendanceCard;
+  Widget? _cachedRosterCard;
+  Widget? _cachedConfigAttendanceCard;
+  Widget? _cachedConfigRegistrationCard;
+  Widget? _cachedPaymentsCard;
+  Widget? _cachedDownloadAttendanceCard;
+
+  void _invalidateTabCaches() {
+    _cachedAttendanceCard = null;
+    _cachedRosterCard = null;
+    _cachedConfigAttendanceCard = null;
+    _cachedConfigRegistrationCard = null;
+    _cachedPaymentsCard = null;
+    _cachedDownloadAttendanceCard = null;
+  }
+
+  void _invalidateOptimizationCaches() {
+    _attendedCountCache = null;
+    _studentJoiningDateCache = null;
+    _studentLatestFeePlanCache = null;
+    _invalidateTabCaches();
+  }
 
   // Active Session & Attendance State
   Map<String, dynamic>? _selectedSession;
@@ -278,16 +337,26 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
 
   /// Calculates student's joining date to guarantee that attendance before joining is marked NILL (not absent).
   DateTime _getStudentJoiningDate(Map<String, dynamic> student) {
+    final sId = student['id']?.toString() ?? '';
+    _studentJoiningDateCache ??= {};
+    if (sId.isNotEmpty && _studentJoiningDateCache!.containsKey(sId)) {
+      return _studentJoiningDateCache![sId]!;
+    }
+
+    DateTime calculatedDate;
     // 1. Explicit joining_date on student or inside custom_data
     final explicit = student['joining_date'] ?? student['custom_data']?['joining_date'];
     if (explicit != null) {
       final parsed = DateTime.tryParse(explicit.toString());
-      if (parsed != null) return DateTime(parsed.year, parsed.month, parsed.day);
+      if (parsed != null) {
+        calculatedDate = DateTime(parsed.year, parsed.month, parsed.day);
+        if (sId.isNotEmpty) _studentJoiningDateCache![sId] = calculatedDate;
+        return calculatedDate;
+      }
     }
 
     // 2. Earliest fee plan start date for this student
-    final sId = student['id']?.toString();
-    if (sId != null) {
+    if (sId.isNotEmpty) {
       final studentFees = _feeRecords.where((f) => f['student_id']?.toString() == sId).toList();
       if (studentFees.isNotEmpty) {
         studentFees.sort((a, b) {
@@ -298,7 +367,11 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
         final feeStartStr = studentFees.first['start_date']?.toString();
         if (feeStartStr != null) {
           final parsedFeeDate = DateTime.tryParse(feeStartStr);
-          if (parsedFeeDate != null) return DateTime(parsedFeeDate.year, parsedFeeDate.month, parsedFeeDate.day);
+          if (parsedFeeDate != null) {
+            calculatedDate = DateTime(parsedFeeDate.year, parsedFeeDate.month, parsedFeeDate.day);
+            _studentJoiningDateCache![sId] = calculatedDate;
+            return calculatedDate;
+          }
         }
       }
     }
@@ -307,23 +380,34 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
     final createdAtStr = student['created_at']?.toString();
     if (createdAtStr != null) {
       final parsedCreated = DateTime.tryParse(createdAtStr);
-      if (parsedCreated != null) return DateTime(parsedCreated.year, parsedCreated.month, parsedCreated.day);
+      if (parsedCreated != null) {
+        calculatedDate = DateTime(parsedCreated.year, parsedCreated.month, parsedCreated.day);
+        if (sId.isNotEmpty) _studentJoiningDateCache![sId] = calculatedDate;
+        return calculatedDate;
+      }
     }
 
     // 4. Batch term start date
     final batchStartStr = widget.batch['term_start_date']?.toString() ?? widget.batch['start_date']?.toString();
     if (batchStartStr != null) {
       final parsedBatchStart = DateTime.tryParse(batchStartStr);
-      if (parsedBatchStart != null) return DateTime(parsedBatchStart.year, parsedBatchStart.month, parsedBatchStart.day);
+      if (parsedBatchStart != null) {
+        calculatedDate = DateTime(parsedBatchStart.year, parsedBatchStart.month, parsedBatchStart.day);
+        if (sId.isNotEmpty) _studentJoiningDateCache![sId] = calculatedDate;
+        return calculatedDate;
+      }
     }
 
-    return DateTime(2000, 1, 1);
+    calculatedDate = DateTime(2000, 1, 1);
+    if (sId.isNotEmpty) _studentJoiningDateCache![sId] = calculatedDate;
+    return calculatedDate;
   }
 
   /// Safely triggers a state update from extension tabs without triggering
   /// [invalid_use_of_protected_member] analyzer warnings.
   void updateState(VoidCallback fn) {
     if (mounted) {
+      _invalidateTabCaches();
       setState(fn);
     }
   }
@@ -454,6 +538,23 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
   void initState() {
     super.initState();
     _initConfigs();
+
+    // Instant load from cache if previously visited
+    final bId = widget.batch['id']?.toString() ?? '';
+    if (bId.isNotEmpty && _globalBatchDataCache.containsKey(bId)) {
+      final cached = _globalBatchDataCache[bId]!;
+      _sessions = List<Map<String, dynamic>>.from(cached['sessions'] ?? []);
+      _students = List<Map<String, dynamic>>.from(cached['students'] ?? []);
+      _teachers = List<Map<String, dynamic>>.from(cached['teachers'] ?? []);
+      _levels = List<Map<String, dynamic>>.from(cached['levels'] ?? []);
+      _allBatchAttendance = List<Map<String, dynamic>>.from(cached['allBatchAttendance'] ?? []);
+      _feeRecords = List<Map<String, dynamic>>.from(cached['feeRecords'] ?? []);
+      _isLoading = false;
+      if (_sessions.isNotEmpty && _selectedSession == null) {
+        _selectedSession = _sessions.last;
+      }
+    }
+
     _fetchBatchData();
 
     // 1-second timer to update countdown for live online attendance windows
@@ -532,6 +633,7 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
       }
 
       if (mounted) {
+        _invalidateOptimizationCaches();
         setState(() {
           // Update in session
           session['attendance_config'] = Map<String, dynamic>.from(updatedConfig);
@@ -583,6 +685,7 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
         'attendance_mode': widget.batch['class_mode'] ?? 'physical',
         'displayed_attributes': ['name', 'phone', 'rank'],
         'online_student_ids': <String>[],
+        'attendance_threshold': 75,
       };
     }
 
@@ -615,13 +718,33 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
   }
 
   Future<void> _fetchBatchData() async {
-    setState(() => _isLoading = true);
+    // Only show full-screen spinner if we have no cached data at all
+    if (_sessions.isEmpty && _students.isEmpty) {
+      setState(() => _isLoading = true);
+    }
     final batchId = widget.batch['id'];
     final orgId = widget.organization['id'];
 
     try {
-      // 0. Fetch latest Batch info & configs
-      final batchData = await supabase.from('batches').select().eq('id', batchId).maybeSingle();
+      // 🚀 Concurrent Fetch: Run all 7 database queries in parallel instead of sequentially
+      final results = await Future.wait([
+        supabase.from('batches').select().eq('id', batchId).maybeSingle(),
+        supabase.from('class_sessions').select().eq('batch_id', batchId).order('session_date', ascending: true).order('created_at', ascending: true),
+        supabase.from('students').select().eq('batch_id', batchId).order('full_name', ascending: true),
+        supabase.from('batch_teachers').select().eq('batch_id', batchId).order('full_name', ascending: true),
+        supabase.from('organization_levels').select().eq('organization_id', orgId).order('level_order', ascending: true),
+        supabase.from('attendance_records').select('id, session_id, student_id, status, session_date').eq('batch_id', batchId),
+        supabase.from('batch_fee_records').select().eq('batch_id', batchId),
+      ]);
+
+      final batchData = results[0] as Map<String, dynamic>?;
+      final sessionsData = results[1] as List;
+      final studentsData = results[2] as List;
+      final teachersData = results[3] as List;
+      final levelsData = results[4] as List;
+      final allAttendanceData = results[5] as List;
+      final feeRecordsData = results[6] as List;
+
       if (batchData != null) {
         if (batchData['max_capacity'] != null) {
           _batchCapacity = (batchData['max_capacity'] as num).toInt();
@@ -643,55 +766,15 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
         }
       }
 
-      // 1. Fetch Sessions (ordered chronologically 1, 2, 3...)
-      final sessionsData = await supabase
-          .from('class_sessions')
-          .select()
-          .eq('batch_id', batchId)
-          .order('session_date', ascending: true)
-          .order('created_at', ascending: true);
-
-      // 2. Fetch Students
-      final studentsData = await supabase
-          .from('students')
-          .select()
-          .eq('batch_id', batchId)
-          .order('full_name', ascending: true);
-
-      // 3. Fetch Teachers
-      final teachersData = await supabase
-          .from('batch_teachers')
-          .select()
-          .eq('batch_id', batchId)
-          .order('full_name', ascending: true);
-
-      // 4. Fetch Levels
-      final levelsData = await supabase
-          .from('organization_levels')
-          .select()
-          .eq('organization_id', orgId)
-          .order('level_order', ascending: true);
-
-      // 5. Fetch All Batch Attendance Records (for accurate term & per-student percentage analytics)
-      final allAttendanceData = await supabase
-          .from('attendance_records')
-          .select('id, session_id, student_id, status, session_date')
-          .eq('batch_id', batchId);
-
-      // 6. Fetch All Batch Fee Records
-      final feeRecordsData = await supabase
-          .from('batch_fee_records')
-          .select()
-          .eq('batch_id', batchId);
-
       if (mounted) {
+        _invalidateOptimizationCaches();
         setState(() {
-          _sessions = (sessionsData as List).map((e) => Map<String, dynamic>.from(e as Map)).toList();
-          _students = (studentsData as List).map((e) => Map<String, dynamic>.from(e as Map)).toList();
-          _teachers = (teachersData as List).map((e) => Map<String, dynamic>.from(e as Map)).toList();
-          _levels = (levelsData as List).map((e) => Map<String, dynamic>.from(e as Map)).toList();
-          _allBatchAttendance = (allAttendanceData as List).map((e) => Map<String, dynamic>.from(e as Map)).toList();
-          _feeRecords = (feeRecordsData as List).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+          _sessions = (sessionsData).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+          _students = (studentsData).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+          _teachers = (teachersData).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+          _levels = (levelsData).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+          _allBatchAttendance = (allAttendanceData).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+          _feeRecords = (feeRecordsData).map((e) => Map<String, dynamic>.from(e as Map)).toList();
           _isLoading = false;
 
           // Select today's session or the latest session if available
@@ -717,6 +800,16 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
             }
           }
         });
+
+        // Store into fast global in-memory cache
+        _globalBatchDataCache[batchId.toString()] = {
+          'sessions': _sessions,
+          'students': _students,
+          'teachers': _teachers,
+          'levels': _levels,
+          'allBatchAttendance': _allBatchAttendance,
+          'feeRecords': _feeRecords,
+        };
       }
     } catch (e) {
       if (mounted) {
@@ -764,6 +857,7 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
       }
 
       if (mounted) {
+        _invalidateOptimizationCaches();
         setState(() {
           _qrVerifiedStudentIds = qrSet;
           _onlineVerifiedStudentIds = onlineSet;
@@ -777,6 +871,7 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
     } catch (_) {
       // Default all to absent if no records exist yet
       if (mounted) {
+        _invalidateOptimizationCaches();
         setState(() {
           for (final s in _students) {
             _tempAttendanceStatus[s['id'].toString()] = 'absent';
@@ -1010,6 +1105,7 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
           .eq('batch_id', batchId);
 
       if (mounted) {
+        _invalidateOptimizationCaches();
         setState(() {
           _allBatchAttendance = (allAttendanceData as List).map((e) => Map<String, dynamic>.from(e as Map)).toList();
           _isAttendanceSaving = false;
@@ -1283,6 +1379,251 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
     );
   }
 
+  Future<void> _updateAttendanceHealthThreshold(int newThreshold) async {
+    final clamped = newThreshold.clamp(1, 100);
+    try {
+      final updatedConfig = Map<String, dynamic>.from(_attendanceConfig);
+      updatedConfig['attendance_threshold'] = clamped;
+
+      await supabase.from('batches').update({
+        'attendance_config': updatedConfig,
+      }).eq('id', widget.batch['id']);
+
+      updateState(() {
+        _attendanceConfig = updatedConfig;
+        widget.batch['attendance_config'] = updatedConfig;
+      });
+
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Attendance Health threshold updated to $clamped%! 🛡️'),
+            backgroundColor: const Color(0xFF0F766E),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Failed to update attendance health threshold: $e'),
+            backgroundColor: Colors.red,
+          ),
+        );
+      }
+    }
+  }
+
+  void _showEditAttendanceHealthDialog() {
+    int currentThreshold = _attendanceHealthThreshold;
+    final textController = TextEditingController(text: currentThreshold.toString());
+
+    showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) {
+          int previewEligible = 0;
+          for (final s in _students) {
+            final stats = _getStudentAttendanceStats(s['id'].toString());
+            final pct = (stats['percent'] as num?)?.toDouble() ?? 0.0;
+            if (pct >= currentThreshold) previewEligible++;
+          }
+
+          final healthColor = currentThreshold >= 75
+              ? Colors.teal.shade700
+              : (currentThreshold >= 50 ? Colors.amber.shade800 : Colors.deepOrange.shade800);
+
+          return AlertDialog(
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            title: const Row(
+              children: [
+                Icon(Icons.health_and_safety_rounded, color: Color(0xFF0F766E)),
+                SizedBox(width: 8),
+                Text('Edit Attendance Health Target'),
+              ],
+            ),
+            content: SizedBox(
+              width: 440,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Set the minimum attendance threshold (1% - 100%) required for a student to be considered eligible or having healthy attendance.',
+                      style: TextStyle(fontSize: 13, color: Colors.black87),
+                    ),
+                    const SizedBox(height: 18),
+
+                    // Big Current Value Display
+                    Center(
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
+                        decoration: BoxDecoration(
+                          color: healthColor.withValues(alpha: 0.1),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: healthColor.withValues(alpha: 0.3), width: 1.5),
+                        ),
+                        child: Column(
+                          children: [
+                            Text(
+                              '$currentThreshold%',
+                              style: TextStyle(
+                                fontSize: 36,
+                                fontWeight: FontWeight.bold,
+                                color: healthColor,
+                                letterSpacing: -0.5,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              'Minimum Target Percentage',
+                              style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: healthColor),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+
+                    // Slider (1 to 100)
+                    SliderTheme(
+                      data: SliderTheme.of(ctx).copyWith(
+                        activeTrackColor: healthColor,
+                        thumbColor: healthColor,
+                        inactiveTrackColor: Colors.grey.shade200,
+                        overlayColor: healthColor.withValues(alpha: 0.15),
+                      ),
+                      child: Slider(
+                        value: currentThreshold.toDouble().clamp(1.0, 100.0),
+                        min: 1,
+                        max: 100,
+                        divisions: 99,
+                        label: '$currentThreshold%',
+                        onChanged: (val) {
+                          setDialogState(() {
+                            currentThreshold = val.round().clamp(1, 100);
+                            textController.text = currentThreshold.toString();
+                          });
+                        },
+                      ),
+                    ),
+
+                    // Direct Number input
+                    Row(
+                      children: [
+                        const Text('Or enter custom number (1 - 100): ', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                        const Spacer(),
+                        SizedBox(
+                          width: 85,
+                          height: 40,
+                          child: TextFormField(
+                            controller: textController,
+                            keyboardType: TextInputType.number,
+                            textAlign: TextAlign.center,
+                            inputFormatters: [
+                              FilteringTextInputFormatter.digitsOnly,
+                              LengthLimitingTextInputFormatter(3),
+                            ],
+                            decoration: InputDecoration(
+                              suffixText: '%',
+                              contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                              border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                            ),
+                            onChanged: (text) {
+                              final val = int.tryParse(text);
+                              if (val != null) {
+                                final clamped = val.clamp(1, 100);
+                                setDialogState(() {
+                                  currentThreshold = clamped;
+                                });
+                              }
+                            },
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 16),
+
+                    // Quick presets chips
+                    const Text('Quick Presets:', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.grey)),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [50, 60, 75, 80, 85, 90].map((preset) {
+                        final isSelected = currentThreshold == preset;
+                        return ChoiceChip(
+                          label: Text('$preset%'),
+                          selected: isSelected,
+                          selectedColor: const Color(0xFF0F766E).withValues(alpha: 0.2),
+                          labelStyle: TextStyle(
+                            fontSize: 11,
+                            fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
+                            color: isSelected ? const Color(0xFF0F766E) : Colors.black87,
+                          ),
+                          onSelected: (_) {
+                            setDialogState(() {
+                              currentThreshold = preset;
+                              textController.text = preset.toString();
+                            });
+                          },
+                        );
+                      }).toList(),
+                    ),
+                    const SizedBox(height: 16),
+
+                    // Live Impact Preview
+                    Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF0FDF4),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: const Color(0xFFBBF7D0)),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(Icons.check_circle_outline_rounded, size: 16, color: Color(0xFF15803D)),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'Live Preview: $previewEligible of ${_students.length} students meet this target (≥$currentThreshold%).',
+                              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF15803D)),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Cancel'),
+              ),
+              ElevatedButton.icon(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFF0F766E),
+                  foregroundColor: Colors.white,
+                ),
+                icon: const Icon(Icons.check_rounded, size: 16),
+                label: const Text('Save Target'),
+                onPressed: () async {
+                  final parsed = int.tryParse(textController.text);
+                  final finalThreshold = (parsed ?? currentThreshold).clamp(1, 100);
+                  Navigator.pop(ctx);
+                  await _updateAttendanceHealthThreshold(finalThreshold);
+                },
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
   // ==========================================
   // 📊 ATTENDANCE PERCENTAGE & ANALYTICS
   // ==========================================
@@ -1299,12 +1640,7 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
       };
     }
 
-    final records = _allBatchAttendance.where((r) => r['student_id']?.toString() == studentId);
-    final attended = records.where((r) {
-      final st = (r['status'] ?? '').toString().toLowerCase();
-      return st == 'present' || st == 'late';
-    }).length;
-
+    final attended = _studentAttendedCountMap[studentId] ?? 0;
     final pct = (attended / totalSessions) * 100.0;
     return {
       'total': totalSessions,
@@ -1327,13 +1663,14 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
       };
     }
 
+    final double threshold = _attendanceHealthThreshold.toDouble();
     double sumPct = 0;
     int eligible = 0;
     for (final s in _students) {
       final stats = _getStudentAttendanceStats(s['id'].toString());
       final pct = (stats['percent'] as num?)?.toDouble() ?? 0.0;
       sumPct += pct;
-      if (pct >= 75.0) eligible++;
+      if (pct >= threshold) eligible++;
     }
     final avg = sumPct / totalStudents;
     return {
@@ -1406,8 +1743,11 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
     required String value,
     required Color color,
     Color? bgColor,
+    VoidCallback? onTap,
+    String? tooltip,
+    bool isEditable = false,
   }) {
-    return Container(
+    final pill = Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
       decoration: BoxDecoration(
         color: bgColor ?? const Color(0xFFEFF6FF),
@@ -1427,9 +1767,28 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
             value,
             style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: color),
           ),
+          if (isEditable) ...[
+            const SizedBox(width: 5),
+            Icon(Icons.edit_rounded, size: 11, color: color.withValues(alpha: 0.7)),
+          ],
         ],
       ),
     );
+
+    if (onTap != null) {
+      return Tooltip(
+        message: tooltip ?? 'Click to edit',
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            onTap: onTap,
+            borderRadius: BorderRadius.circular(6),
+            child: pill,
+          ),
+        ),
+      );
+    }
+    return pill;
   }
 
   // ⏳ TOP BATCH TERM & COUNTDOWN BANNER (Shows remaining months and days on top of the batch)
@@ -1586,15 +1945,18 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
                 icon: Icons.analytics_outlined,
                 label: 'Batch Avg Attendance',
                 value: batchStats['avgPercentText'].toString(),
-                color: batchAvgPct >= 75 ? Colors.green.shade800 : Colors.red.shade800,
-                bgColor: batchAvgPct >= 75 ? Colors.green.shade50 : Colors.red.shade50,
+                color: batchAvgPct >= _attendanceHealthThreshold ? Colors.green.shade800 : Colors.red.shade800,
+                bgColor: batchAvgPct >= _attendanceHealthThreshold ? Colors.green.shade50 : Colors.red.shade50,
               ),
               _buildTermMetricPill(
                 icon: Icons.verified_user_outlined,
-                label: 'Attendance Health (≥75%)',
+                label: 'Attendance Health (≥$_attendanceHealthThreshold%)',
                 value: '${batchStats['eligibleCount']}/${_students.length} Eligible',
                 color: Colors.teal.shade800,
                 bgColor: Colors.teal.shade50,
+                onTap: _showEditAttendanceHealthDialog,
+                tooltip: 'Click to edit Attendance Health benchmark (currently $_attendanceHealthThreshold%)',
+                isEditable: true,
               ),
               _buildTermMetricPill(
                 icon: Icons.people_outline_rounded,
@@ -1659,12 +2021,9 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
                       // Top Action Cards Selector Bar
                       _buildTopCardsSelector(),
 
-                      // Active View Body
+                      // Active View Body (Zero-lag Persistent Lazy IndexedStack)
                       Expanded(
-                        child: SingleChildScrollView(
-                          padding: const EdgeInsets.all(20.0),
-                          child: _buildActiveCardContent(),
-                        ),
+                        child: _buildActiveCardsStack(),
                       ),
                     ],
                   ),
@@ -1896,7 +2255,13 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
   Widget _buildNavPill(int index, String label, IconData icon) {
     final isSelected = _activeCard == index;
     return InkWell(
-      onTap: () => setState(() => _activeCard = index),
+      onTap: () {
+        if (_activeCard == index) return;
+        setState(() {
+          _activeCard = index;
+          _loadedTabs.add(index);
+        });
+      },
       borderRadius: BorderRadius.circular(10),
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
@@ -1922,21 +2287,45 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
     );
   }
 
-  // Content switcher
-  Widget _buildActiveCardContent() {
+  // Zero-lag On-Demand View Switcher: builds ONLY the active tab and caches it in memory for 0ms switches
+  Widget _buildActiveCardsStack() {
     switch (_activeCard) {
       case 0:
-        return _buildAttendanceCard();
+        return SingleChildScrollView(
+          key: const PageStorageKey('tab_attendance'),
+          padding: const EdgeInsets.all(20.0),
+          child: _cachedAttendanceCard ??= _buildAttendanceCard(),
+        );
       case 1:
-        return _buildStudentsAndTeachersCard();
+        return SingleChildScrollView(
+          key: const PageStorageKey('tab_roster'),
+          padding: const EdgeInsets.all(20.0),
+          child: _cachedRosterCard ??= _buildStudentsAndTeachersCard(),
+        );
       case 2:
-        return _buildConfigureAttendanceCard();
+        return SingleChildScrollView(
+          key: const PageStorageKey('tab_config_att'),
+          padding: const EdgeInsets.all(20.0),
+          child: _cachedConfigAttendanceCard ??= _buildConfigureAttendanceCard(),
+        );
       case 3:
-        return _buildConfigureRegistrationCard();
+        return SingleChildScrollView(
+          key: const PageStorageKey('tab_config_reg'),
+          padding: const EdgeInsets.all(20.0),
+          child: _cachedConfigRegistrationCard ??= _buildConfigureRegistrationCard(),
+        );
       case 4:
-        return _buildPaymentsCard();
+        return SingleChildScrollView(
+          key: const PageStorageKey('tab_payments'),
+          padding: const EdgeInsets.all(20.0),
+          child: _cachedPaymentsCard ??= _buildPaymentsCard(),
+        );
       case 5:
-        return _buildDownloadAttendanceCard();
+        return SingleChildScrollView(
+          key: const PageStorageKey('tab_download'),
+          padding: const EdgeInsets.all(20.0),
+          child: _cachedDownloadAttendanceCard ??= _buildDownloadAttendanceCard(),
+        );
       default:
         return const SizedBox.shrink();
     }

@@ -122,6 +122,71 @@ extension _BatchConfigAttendanceTabPart on _BatchControlCenterScreenState {
             ),
             const SizedBox(height: 20),
 
+            // Attendance Health Target Card
+            Container(
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: const Color(0xFFF0FDFA),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: const Color(0xFF99F6E4)),
+              ),
+              child: Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFCCFBF1),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: const Icon(Icons.health_and_safety_rounded, color: Color(0xFF0F766E), size: 22),
+                  ),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            const Text(
+                              'Attendance Health Benchmark Target: ',
+                              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Color(0xFF0F766E)),
+                            ),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFF0F766E),
+                                borderRadius: BorderRadius.circular(6),
+                              ),
+                              child: Text(
+                                '≥$_attendanceHealthThreshold%',
+                                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.white),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          'Minimum attendance percentage required for students to be marked eligible & healthy in this batch (1% to 100%).',
+                          style: TextStyle(fontSize: 11, color: Colors.blueGrey.shade700),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      side: const BorderSide(color: Color(0xFF0F766E)),
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    ),
+                    icon: const Icon(Icons.edit_rounded, size: 14, color: Color(0xFF0F766E)),
+                    label: const Text('Edit Target', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF0F766E))),
+                    onPressed: _showEditAttendanceHealthDialog,
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 20),
+
             const Text('Attendance Display Attributes', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
             const SizedBox(height: 6),
             const Text('Toggle the columns and details to display next to student names in the attendance sheet:'),

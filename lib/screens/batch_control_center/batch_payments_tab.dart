@@ -43,12 +43,17 @@ extension _BatchPaymentsTabPart on _BatchControlCenterScreenState {
   }
 
   Map<String, dynamic>? _getStudentFeePlan(String studentId) {
-    for (final r in _feeRecords) {
-      if (r['student_id']?.toString() == studentId) {
-        return r;
+    if (_studentLatestFeePlanCache == null) {
+      final map = <String, Map<String, dynamic>>{};
+      for (final r in _feeRecords) {
+        final sId = r['student_id']?.toString();
+        if (sId != null && !map.containsKey(sId)) {
+          map[sId] = r;
+        }
       }
+      _studentLatestFeePlanCache = map;
     }
-    return null;
+    return _studentLatestFeePlanCache![studentId];
   }
 
   Map<String, dynamic>? _getStudentActivePlanForDate(String studentId, DateTime? sessionDate) {
