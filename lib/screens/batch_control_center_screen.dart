@@ -173,6 +173,10 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
   Map<String, String>? _tempAttendanceStatusInternal;
   Map<String, String> get _tempAttendanceStatus => _tempAttendanceStatusInternal ??= {};
 
+  String? _attendanceFilterStatusInternal;
+  String get _attendanceFilterStatus => _attendanceFilterStatusInternal ??= 'total';
+  set _attendanceFilterStatus(String val) => _attendanceFilterStatusInternal = val;
+
   bool _isAttendanceSaving = false;
   String _studentSearchQuery = '';
   final TextEditingController _studentSearchController = TextEditingController();
@@ -326,8 +330,8 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
   // Get inherited configuration for a new session (copies previous class session if available, else batch template)
   Map<String, dynamic> _getInheritedConfigForNewSession() {
     if (_sessions.isNotEmpty) {
-      // _sessions is ordered by session_date descending
-      final lastSession = _sessions.first;
+      // _sessions is ordered chronologically ascending, so the latest session is the last element
+      final lastSession = _sessions.last;
       final lastRaw = lastSession['attendance_config'];
       if (lastRaw is Map && lastRaw.isNotEmpty) {
         return Map<String, dynamic>.from(lastRaw);
@@ -480,12 +484,13 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
         }
       }
 
-      // 1. Fetch Sessions
+      // 1. Fetch Sessions (ordered chronologically 1, 2, 3...)
       final sessionsData = await supabase
           .from('class_sessions')
           .select()
           .eq('batch_id', batchId)
-          .order('session_date', ascending: false);
+          .order('session_date', ascending: true)
+          .order('created_at', ascending: true);
 
       // 2. Fetch Students
       final studentsData = await supabase
@@ -532,12 +537,19 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
 
           // Select today's session or the latest session if available
           if (_sessions.isNotEmpty && _selectedSession == null) {
-            _selectSession(_sessions.first);
+            final todayStr = DateTime.now().toIso8601String().substring(0, 10);
+            final todaySession = _sessions.firstWhere(
+              (s) => (s['session_date']?.toString() ?? '').startsWith(todayStr),
+              orElse: () => _sessions.last,
+            );
+            _selectSession(todaySession);
           } else if (_selectedSession != null) {
             // Keep selected session updated with latest data
             final match = _sessions.where((s) => s['id'] == _selectedSession!['id']);
             if (match.isNotEmpty) {
               _selectedSession = match.first;
+            } else if (_sessions.isNotEmpty) {
+              _selectSession(_sessions.last);
             }
             // Ensure all loaded students have an attendance entry in temp map
             for (final s in _students) {
@@ -565,6 +577,7 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
     setState(() {
       _selectedSession = latestSession;
       _tempAttendanceStatus.clear();
+      _attendanceFilterStatus = 'total';
       _activeCard = 0;
     });
 
@@ -866,6 +879,46 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
     }
   }
 
+  String _formatDurationSpan(DateTime start, DateTime end) {
+    final sDate = DateTime(start.year, start.month, start.day);
+    final eDate = DateTime(end.year, end.month, end.day);
+    if (eDate.isBefore(sDate)) return '0 days';
+    if (eDate.isAtSameMomentAs(sDate)) return '1 day';
+
+    int months = 0;
+    DateTime temp = sDate;
+
+    while (true) {
+      int nextYear = temp.year;
+      int nextMonth = temp.month + 1;
+      if (nextMonth > 12) {
+        nextYear++;
+        nextMonth = 1;
+      }
+
+      final daysInNextMonth = DateTime(nextYear, nextMonth + 1, 0).day;
+      final targetDay = temp.day > daysInNextMonth ? daysInNextMonth : temp.day;
+      final nextDate = DateTime(nextYear, nextMonth, targetDay);
+
+      if (nextDate.isAfter(eDate)) {
+        break;
+      }
+      temp = nextDate;
+      months++;
+    }
+
+    final days = eDate.difference(temp).inDays;
+
+    final parts = <String>[];
+    if (months > 0) {
+      parts.add('$months month${months != 1 ? "s" : ""}');
+    }
+    if (days > 0 || months == 0) {
+      parts.add('$days day${days != 1 ? "s" : ""}');
+    }
+    return parts.join(', ');
+  }
+
   String _calculateRemainingTimeDetailed(DateTime? now, DateTime? endDate) {
     if (endDate == null) return 'Duration not set';
     final safeNow = now ?? DateTime.now();
@@ -880,38 +933,8 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
       return 'Ends today';
     }
 
-    int months = 0;
-    DateTime temp = nowDate;
-
-    while (true) {
-      int nextYear = temp.year;
-      int nextMonth = temp.month + 1;
-      if (nextMonth > 12) {
-        nextYear++;
-        nextMonth = 1;
-      }
-
-      final daysInNextMonth = DateTime(nextYear, nextMonth + 1, 0).day;
-      final targetDay = temp.day > daysInNextMonth ? daysInNextMonth : temp.day;
-      final nextDate = DateTime(nextYear, nextMonth, targetDay);
-
-      if (nextDate.isAfter(targetDate)) {
-        break;
-      }
-      temp = nextDate;
-      months++;
-    }
-
-    final days = targetDate.difference(temp).inDays;
-
-    final parts = <String>[];
-    if (months > 0) {
-      parts.add('$months month${months != 1 ? "s" : ""}');
-    }
-    if (days > 0 || months == 0) {
-      parts.add('$days day${days != 1 ? "s" : ""}');
-    }
-    return '${parts.join(", ")} remaining';
+    final span = _formatDurationSpan(nowDate, targetDate);
+    return '$span remaining';
   }
 
   void _showEditBatchTermDialog() {
@@ -1030,7 +1053,7 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
-                        '⏳ ${_calculateRemainingTimeDetailed(now, endDate)}',
+                        'Total Term: ${_formatDurationSpan(startDate, endDate)} • ⏳ ${_calculateRemainingTimeDetailed(now, endDate)}',
                         style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF1E40AF)),
                       ),
                     ),
@@ -1057,7 +1080,7 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
                     'end_date': endStr,
                   }).eq('id', widget.batch['id']);
 
-                  setState(() {
+                  updateState(() {
                     widget.batch['start_date'] = startStr;
                     widget.batch['end_date'] = endStr;
                   });
@@ -1242,6 +1265,7 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
 
     final isEnded = endDt.isBefore(DateTime(now.year, now.month, now.day));
     final remainingStr = _calculateRemainingTimeDetailed(now, endDt);
+    final totalDurationStr = _formatDurationSpan(startDt, endDt);
 
     final totalDays = endDt.difference(startDt).inDays;
     final int safeTotalDays = totalDays > 0 ? totalDays : 1;
@@ -1281,6 +1305,19 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
                       Text(
                         '${_formatDate(startDt)}  ➔  ${_formatDate(endDt)}',
                         style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13, color: Colors.black87),
+                      ),
+                      const SizedBox(width: 8),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFEFF6FF),
+                          borderRadius: BorderRadius.circular(6),
+                          border: Border.all(color: const Color(0xFFBFDBFE)),
+                        ),
+                        child: Text(
+                          'Total: $totalDurationStr',
+                          style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFF1E40AF)),
+                        ),
                       ),
                     ],
                   ),
@@ -1525,7 +1562,7 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
                   )
                 : ListView(
                     padding: const EdgeInsets.symmetric(vertical: 8),
-                    children: tree.keys.map((year) {
+                    children: (tree.keys.toList()..sort()).map((year) {
                       final yearKey = '$year';
                       final isYearExpanded = _expandedFolders[yearKey] ?? true;
 
@@ -1534,7 +1571,7 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
                         children: [
                           // Year Folder
                           InkWell(
-                            onTap: () => setState(() => _expandedFolders[yearKey] = !isYearExpanded),
+                            onTap: () => updateState(() => _expandedFolders[yearKey] = !isYearExpanded),
                             child: Padding(
                               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                               child: Row(
@@ -1553,10 +1590,19 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
 
                           // Month Folders
                           if (isYearExpanded)
-                            ...tree[year]!.keys.map((month) {
+                            ...(tree[year]!.keys.toList()..sort()).map((month) {
                               final monthKey = '$year-$month';
                               final isMonthExpanded = _expandedFolders[monthKey] ?? true;
-                              final monthSessions = tree[year]![month]!;
+                              final monthSessions = List<Map<String, dynamic>>.from(tree[year]![month]!);
+                              monthSessions.sort((a, b) {
+                                final dateA = a['session_date']?.toString() ?? '';
+                                final dateB = b['session_date']?.toString() ?? '';
+                                final cmp = dateA.compareTo(dateB);
+                                if (cmp != 0) return cmp;
+                                final createdA = a['created_at']?.toString() ?? '';
+                                final createdB = b['created_at']?.toString() ?? '';
+                                return createdA.compareTo(createdB);
+                              });
 
                               return Padding(
                                 padding: const EdgeInsets.only(left: 16.0),
@@ -1564,7 +1610,7 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
                                     InkWell(
-                                      onTap: () => setState(() => _expandedFolders[monthKey] = !isMonthExpanded),
+                                      onTap: () => updateState(() => _expandedFolders[monthKey] = !isMonthExpanded),
                                       child: Padding(
                                         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                                         child: Row(

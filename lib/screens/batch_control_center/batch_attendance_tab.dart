@@ -49,8 +49,24 @@ extension BatchAttendanceTabPart on _BatchControlCenterScreenState {
     final sessionDateStr = session['session_date']?.toString();
     final sessionDate = sessionDateStr != null ? (DateTime.tryParse(sessionDateStr) ?? DateTime.now()) : DateTime.now();
 
-    // Filter students by search (name, phone, email, roll number, progression rank, or custom attributes)
+    int presentCount = 0;
+    for (final s in _students) {
+      if (_tempAttendanceStatus[s['id'].toString()] == 'present') {
+        presentCount++;
+      }
+    }
+    final int totalCount = _students.length;
+    final int absentCount = totalCount - presentCount;
+
+    // Filter students by attendance status filter (Total, Present, Absent) and search query
     final filtered = _students.where((s) {
+      final sId = s['id'].toString();
+      final isPresent = _tempAttendanceStatus[sId] == 'present';
+
+      // 1. Status Filter
+      if (_attendanceFilterStatus == 'present' && !isPresent) return false;
+      if (_attendanceFilterStatus == 'absent' && isPresent) return false;
+
       final q = _studentSearchQuery.toLowerCase();
       if (q.isEmpty) return true;
 
@@ -111,9 +127,6 @@ extension BatchAttendanceTabPart on _BatchControlCenterScreenState {
           rankName.contains(q) ||
           matchCustom;
     }).toList();
-
-    int presentCount = _tempAttendanceStatus.values.where((v) => v == 'present').length;
-    int absentCount = _tempAttendanceStatus.length - presentCount;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -281,18 +294,40 @@ extension BatchAttendanceTabPart on _BatchControlCenterScreenState {
                           },
                         ),
                         const SizedBox(width: 8),
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                          decoration: BoxDecoration(color: Colors.green.shade50, borderRadius: BorderRadius.circular(8)),
-                          child: Text('Present: $presentCount',
-                              style: const TextStyle(color: Colors.green, fontWeight: FontWeight.bold, fontSize: 12)),
+                        _buildAttendanceFilterTab(
+                          filter: 'total',
+                          label: 'Total',
+                          count: totalCount,
+                          activeBgColor: const Color(0xFF1E40AF),
+                          activeTextColor: Colors.white,
+                          inactiveBgColor: Colors.blue.shade50,
+                          inactiveBorderColor: Colors.blue.shade200,
+                          inactiveTextColor: const Color(0xFF1E40AF),
+                          icon: Icons.groups_rounded,
                         ),
-                        const SizedBox(width: 8),
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                          decoration: BoxDecoration(color: Colors.red.shade50, borderRadius: BorderRadius.circular(8)),
-                          child: Text('Absent: $absentCount',
-                              style: const TextStyle(color: Colors.red, fontWeight: FontWeight.bold, fontSize: 12)),
+                        const SizedBox(width: 6),
+                        _buildAttendanceFilterTab(
+                          filter: 'present',
+                          label: 'Present',
+                          count: presentCount,
+                          activeBgColor: Colors.green.shade600,
+                          activeTextColor: Colors.white,
+                          inactiveBgColor: Colors.green.shade50,
+                          inactiveBorderColor: Colors.green.shade200,
+                          inactiveTextColor: Colors.green.shade800,
+                          icon: Icons.check_circle_rounded,
+                        ),
+                        const SizedBox(width: 6),
+                        _buildAttendanceFilterTab(
+                          filter: 'absent',
+                          label: 'Absent',
+                          count: absentCount,
+                          activeBgColor: Colors.red.shade600,
+                          activeTextColor: Colors.white,
+                          inactiveBgColor: Colors.red.shade50,
+                          inactiveBorderColor: Colors.red.shade200,
+                          inactiveTextColor: Colors.red.shade800,
+                          icon: Icons.cancel_rounded,
                         ),
                       ],
                     ),
@@ -358,6 +393,50 @@ extension BatchAttendanceTabPart on _BatchControlCenterScreenState {
                       icon: const Icon(Icons.person_add_rounded),
                       label: const Text('Add Student'),
                     ),
+                  ],
+                ),
+              ),
+            ),
+          )
+        else if (filtered.isEmpty)
+          Card(
+            elevation: 0,
+            color: Colors.white,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12), side: BorderSide(color: Colors.grey.shade200)),
+            child: Padding(
+              padding: const EdgeInsets.all(32.0),
+              child: Center(
+                child: Column(
+                  children: [
+                    const Icon(Icons.filter_alt_off_rounded, size: 36, color: Colors.blueGrey),
+                    const SizedBox(height: 8),
+                    Text(
+                      _attendanceFilterStatus == 'present'
+                          ? 'No students marked present yet for this session.'
+                          : _attendanceFilterStatus == 'absent'
+                              ? 'No students marked absent! All are present. 🎉'
+                              : 'No students found matching "$_studentSearchQuery".',
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(fontSize: 13, color: Colors.blueGrey, fontWeight: FontWeight.w500),
+                    ),
+                    if (_attendanceFilterStatus != 'total' || _studentSearchQuery.isNotEmpty) ...[
+                      const SizedBox(height: 12),
+                      OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          side: const BorderSide(color: Color(0xFF1E40AF)),
+                          foregroundColor: const Color(0xFF1E40AF),
+                        ),
+                        onPressed: () {
+                          _studentSearchController.clear();
+                          updateState(() {
+                            _studentSearchQuery = '';
+                            _attendanceFilterStatus = 'total';
+                          });
+                        },
+                        icon: const Icon(Icons.refresh_rounded, size: 14),
+                        label: const Text('Show All Students (Total)'),
+                      ),
+                    ],
                   ],
                 ),
               ),
@@ -830,6 +909,64 @@ extension BatchAttendanceTabPart on _BatchControlCenterScreenState {
                 );
               },
               child: const Text('Save Columns'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildAttendanceFilterTab({
+    required String filter,
+    required String label,
+    required int count,
+    required Color activeBgColor,
+    required Color activeTextColor,
+    required Color inactiveBgColor,
+    required Color inactiveBorderColor,
+    required Color inactiveTextColor,
+    required IconData icon,
+  }) {
+    final isSelected = _attendanceFilterStatus == filter;
+    return InkWell(
+      onTap: () => updateState(() => _attendanceFilterStatus = filter),
+      borderRadius: BorderRadius.circular(8),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 150),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        decoration: BoxDecoration(
+          color: isSelected ? activeBgColor : inactiveBgColor,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(
+            color: isSelected ? activeBgColor : inactiveBorderColor,
+            width: isSelected ? 1.5 : 1.0,
+          ),
+          boxShadow: isSelected
+              ? [
+                  BoxShadow(
+                    color: activeBgColor.withAlpha(50),
+                    blurRadius: 4,
+                    offset: const Offset(0, 1),
+                  ),
+                ]
+              : null,
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              icon,
+              size: 13,
+              color: isSelected ? activeTextColor : inactiveTextColor,
+            ),
+            const SizedBox(width: 5),
+            Text(
+              '$label: $count',
+              style: TextStyle(
+                color: isSelected ? activeTextColor : inactiveTextColor,
+                fontWeight: isSelected ? FontWeight.bold : FontWeight.w600,
+                fontSize: 12,
+              ),
             ),
           ],
         ),
