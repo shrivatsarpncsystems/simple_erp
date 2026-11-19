@@ -2,15 +2,13 @@
 
 part of '../batch_control_center_screen.dart';
 
-extension BatchConfigRegistrationTabPart on _BatchControlCenterScreenState {
+extension _BatchConfigRegistrationTabPart on _BatchControlCenterScreenState {
   // ==========================================
   // CARD 3: CONFIGURE REGISTRATION (CONFIG REGISTER)
   // ==========================================
   Widget _buildConfigureRegistrationCard() {
     final customAttrs = List<Map<String, dynamic>>.from(_registrationConfig['custom_attributes'] ?? []);
     String currentMode = (_registrationConfig['attendance_mode'] ?? widget.batch['class_mode'] ?? 'physical').toString();
-    String meetingUrl = (_registrationConfig['meeting_url'] ?? widget.batch['online_meeting_url'] ?? '').toString();
-    final meetCtrl = TextEditingController(text: meetingUrl);
 
     return Card(
       elevation: 0,
@@ -53,10 +51,6 @@ extension BatchConfigRegistrationTabPart on _BatchControlCenterScreenState {
                         currentMode = val;
                         _registrationConfig['attendance_mode'] = val;
                         widget.batch['class_mode'] = val;
-                        if (val == 'physical') {
-                          meetCtrl.clear();
-                          _registrationConfig.remove('meeting_url');
-                        }
                       });
                     }
                   },
@@ -79,7 +73,7 @@ extension BatchConfigRegistrationTabPart on _BatchControlCenterScreenState {
                     SizedBox(width: 8),
                     Expanded(
                       child: Text(
-                        'Physical Mode: 100% in-person. No Google Meet link required.',
+                        'Physical Mode: 100% in-person. QR code check-in & manual attendance enabled.',
                         style: TextStyle(fontSize: 12, color: Colors.green, fontWeight: FontWeight.w600),
                       ),
                     ),
@@ -88,17 +82,27 @@ extension BatchConfigRegistrationTabPart on _BatchControlCenterScreenState {
               ),
             ],
 
-            if (currentMode == 'online' || currentMode == 'hybrid') ...[
-              const SizedBox(height: 14),
-              TextField(
-                controller: meetCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Google Meet / Meeting Link',
-                  hintText: 'https://meet.google.com/xyz-abc-def',
-                  border: OutlineInputBorder(),
-                  prefixIcon: Icon(Icons.videocam_outlined),
+            if (currentMode == 'online') ...[
+              const SizedBox(height: 10),
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: Colors.purple.shade50,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: Colors.purple.shade200),
                 ),
-                onChanged: (val) => _registrationConfig['meeting_url'] = val.trim(),
+                child: const Row(
+                  children: [
+                    Icon(Icons.videocam_rounded, color: Colors.purple, size: 18),
+                    SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        'Online Mode: 100% online delivery. Live meeting links (Google Meet, Zoom) and timed student join windows are configured per class session in the "Take Attendance" tab.',
+                        style: TextStyle(fontSize: 12, color: Colors.purple, fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ],
 
@@ -117,7 +121,7 @@ extension BatchConfigRegistrationTabPart on _BatchControlCenterScreenState {
                     SizedBox(width: 10),
                     Expanded(
                       child: Text(
-                        'Hybrid Mode: When adding students, you will choose whether each student is Physical or Online via Google Meet.',
+                        'Hybrid Mode: Students can attend physically or online. Manage center QR check-ins and live meeting links with timed attendance windows directly in the "Take Attendance" tab.',
                         style: TextStyle(fontSize: 12, color: Colors.indigo, fontWeight: FontWeight.w600),
                       ),
                     ),
@@ -284,11 +288,9 @@ extension BatchConfigRegistrationTabPart on _BatchControlCenterScreenState {
                 }
 
                 _registrationConfig['attendance_mode'] = currentMode;
-                _registrationConfig['meeting_url'] = currentMode == 'physical' ? '' : meetCtrl.text.trim();
 
                 await supabase.from('batches').update({
                   'class_mode': currentMode,
-                  'online_meeting_url': currentMode == 'physical' ? null : meetCtrl.text.trim(),
                   'registration_config': _registrationConfig,
                 }).eq('id', widget.batch['id']);
 

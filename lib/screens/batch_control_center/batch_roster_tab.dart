@@ -2,7 +2,7 @@
 
 part of '../batch_control_center_screen.dart';
 
-extension BatchRosterTabPart on _BatchControlCenterScreenState {
+extension _BatchRosterTabPart on _BatchControlCenterScreenState {
   // ==========================================
   // BATCH CAPACITY CONTROLS & RESTRICTIONS
   // ==========================================
@@ -1572,6 +1572,7 @@ extension BatchRosterTabPart on _BatchControlCenterScreenState {
     final customData = Map<String, dynamic>.from(student['custom_data'] is Map ? student['custom_data'] : {});
     final dobCtrl = TextEditingController(text: (student['date_of_birth'] ?? customData['dob'] ?? '').toString());
     final addrCtrl = TextEditingController(text: (customData['address'] ?? '').toString());
+    DateTime currentJoiningDate = _getStudentJoiningDate(student);
 
     final batchMode = (_registrationConfig['attendance_mode'] ?? widget.batch['class_mode'] ?? 'physical').toString();
     final isHybrid = batchMode == 'hybrid';
@@ -1763,8 +1764,8 @@ extension BatchRosterTabPart on _BatchControlCenterScreenState {
                     InputDecorator(
                       decoration: const InputDecoration(
                         labelText: 'Current Progression / Level',
-                        border: const OutlineInputBorder(),
-                        prefixIcon: const Icon(Icons.military_tech_rounded, color: Colors.amber),
+                        border: OutlineInputBorder(),
+                        prefixIcon: Icon(Icons.military_tech_rounded, color: Colors.amber),
                         helperText: 'Current progression level for this student',
                       ),
                       child: DropdownButtonHideUnderline(
@@ -1837,6 +1838,37 @@ extension BatchRosterTabPart on _BatchControlCenterScreenState {
                   const SizedBox(height: 12),
                   TextField(controller: dobCtrl, decoration: const InputDecoration(labelText: 'Date of Birth (YYYY-MM-DD)')),
 
+                  // Student Joining Date (Attendance before this date will be marked Nill)
+                  const SizedBox(height: 12),
+                  InkWell(
+                    onTap: () async {
+                      final picked = await showDatePicker(
+                        context: context,
+                        initialDate: currentJoiningDate,
+                        firstDate: DateTime(2020),
+                        lastDate: DateTime(2035),
+                      );
+                      if (picked != null) {
+                        setDialogState(() {
+                          currentJoiningDate = picked;
+                        });
+                      }
+                    },
+                    borderRadius: BorderRadius.circular(8),
+                    child: InputDecorator(
+                      decoration: const InputDecoration(
+                        labelText: 'Joining Date 📅',
+                        helperText: 'Date student joined the batch. Prior attendance is marked NILL (not absent).',
+                        border: OutlineInputBorder(),
+                        prefixIcon: Icon(Icons.event_available_rounded, color: Color(0xFF1E40AF)),
+                      ),
+                      child: Text(
+                        _formatDate(currentJoiningDate),
+                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                      ),
+                    ),
+                  ),
+
                   // Address
                   const SizedBox(height: 12),
                   TextField(controller: addrCtrl, decoration: const InputDecoration(labelText: 'Physical Address')),
@@ -1895,6 +1927,8 @@ extension BatchRosterTabPart on _BatchControlCenterScreenState {
                 Navigator.pop(ctx);
 
                 final updatedCustom = <String, dynamic>{...customData};
+                updatedCustom['joining_date'] =
+                    '${currentJoiningDate.year}-${currentJoiningDate.month.toString().padLeft(2, '0')}-${currentJoiningDate.day.toString().padLeft(2, '0')}';
                 if (dobCtrl.text.trim().isNotEmpty) updatedCustom['dob'] = dobCtrl.text.trim();
                 if (addrCtrl.text.trim().isNotEmpty) updatedCustom['address'] = addrCtrl.text.trim();
                 for (final entry in customControllers.entries) {

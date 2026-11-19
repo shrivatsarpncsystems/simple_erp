@@ -2,7 +2,7 @@
 
 part of '../batch_control_center_screen.dart';
 
-extension BatchConfigAttendanceTabPart on _BatchControlCenterScreenState {
+extension _BatchConfigAttendanceTabPart on _BatchControlCenterScreenState {
   // ==========================================
   // CARD 2: CONFIGURE ATTENDANCE (ONLY DECIDES ATTRIBUTES TO SHOW)
   // ==========================================

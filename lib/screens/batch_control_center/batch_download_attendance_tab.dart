@@ -1,0 +1,1734 @@
+// ignore_for_file: invalid_use_of_protected_member
+
+part of '../batch_control_center_screen.dart';
+
+extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
+  // ==========================================
+  // CARD 5: DOWNLOAD & REPORTS (ATTENDANCE & MONTH-WISE FEES)
+  // ==========================================
+  Widget _buildDownloadAttendanceCard() {
+    final startRange = _effectiveDownloadStartDate;
+    final endRange = _effectiveDownloadEndDate;
+    final currentMode = _downloadReportMode; // 'attendance', 'payments', 'combined'
+
+    // 1. Filter sessions that fall strictly within [startRange, endRange]
+    final filteredSessions = _sessions.where((s) {
+      final sDateStr = s['session_date']?.toString();
+      if (sDateStr == null) return false;
+      final d = DateTime.tryParse(sDateStr);
+      if (d == null) return false;
+      final sDay = DateTime(d.year, d.month, d.day);
+      final startDay = DateTime(startRange.year, startRange.month, startRange.day);
+      final endDay = DateTime(endRange.year, endRange.month, endRange.day);
+      return !sDay.isBefore(startDay) && !sDay.isAfter(endDay);
+    }).toList();
+
+    filteredSessions.sort((a, b) {
+      final da = DateTime.tryParse(a['session_date']?.toString() ?? '') ?? DateTime(2000);
+      final db = DateTime.tryParse(b['session_date']?.toString() ?? '') ?? DateTime(2000);
+      final cmp = da.compareTo(db);
+      if (cmp != 0) return cmp;
+      final ca = DateTime.tryParse(a['created_at']?.toString() ?? '') ?? DateTime(2000);
+      final cb = DateTime.tryParse(b['created_at']?.toString() ?? '') ?? DateTime(2000);
+      return ca.compareTo(cb);
+    });
+
+    // 2. Generate list of calendar months in range (for Payment Matrix)
+    final filteredMonths = _getMonthsInRange(startRange, endRange);
+
+    // 3. Search query filter for students
+    final q = _downloadSearchQuery.trim().toLowerCase();
+    final displayStudents = _students.where((st) {
+      if (q.isEmpty) return true;
+      final name = (st['full_name'] ?? '').toString().toLowerCase();
+      final roll = (st['roll_number'] ?? '').toString().toLowerCase();
+      final phone = (st['phone'] ?? '').toString().toLowerCase();
+      final addr = (st['custom_data'] is Map ? (st['custom_data']['address'] ?? '') : '').toString().toLowerCase();
+      return name.contains(q) || roll.contains(q) || phone.contains(q) || addr.contains(q);
+    }).toList();
+
+    final customAttrs = List<Map<String, dynamic>>.from(_registrationConfig['custom_attributes'] ?? []);
+
+    return Card(
+      elevation: 0,
+      color: Colors.white,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12), side: BorderSide(color: Colors.grey.shade200)),
+      child: Padding(
+        padding: const EdgeInsets.all(24.0),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            // 1. Report Mode Switcher Pills
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Container(
+                padding: const EdgeInsets.all(4),
+                decoration: BoxDecoration(
+                  color: Colors.grey.shade100,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    _buildReportModePill(
+                      mode: 'attendance',
+                      label: 'Attendance Sheet',
+                      icon: Icons.checklist_rounded,
+                      isActive: currentMode == 'attendance',
+                    ),
+                    const SizedBox(width: 4),
+                    _buildReportModePill(
+                      mode: 'payments',
+                      label: 'Payment & Fee Sheet',
+                      icon: Icons.payments_rounded,
+                      isActive: currentMode == 'payments',
+                    ),
+                    const SizedBox(width: 4),
+                    _buildReportModePill(
+                      mode: 'combined',
+                      label: 'Master Combined Sheet',
+                      icon: Icons.table_chart_rounded,
+                      isActive: currentMode == 'combined',
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 18),
+
+            // 2. Title & Action Row (Fully Responsive)
+            LayoutBuilder(
+              builder: (context, headerConstraints) {
+                final isCompact = headerConstraints.maxWidth < 950;
+                final titleColumn = Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.all(8),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFEFF6FF),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Icon(
+                            currentMode == 'attendance'
+                                ? Icons.checklist_rounded
+                                : (currentMode == 'payments' ? Icons.payments_rounded : Icons.table_chart_rounded),
+                            color: const Color(0xFF1E40AF),
+                            size: 24,
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Text(
+                            currentMode == 'attendance'
+                                ? 'Download & Export Attendance Report'
+                                : (currentMode == 'payments'
+                                    ? 'Month-Wise Fee & Payment Status Report'
+                                    : 'Master Attendance & Fee Combined Report'),
+                            style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      currentMode == 'attendance'
+                          ? 'Date-wise attendance matrix with student joining date handling (dates before joining are marked NILL, not absent).'
+                          : (currentMode == 'payments'
+                              ? 'Track month-by-month subscription status (PAID, PARTIAL, UNPAID, NILL) across multi-month student fee plans.'
+                              : 'Comprehensive master export combining student attendance analytics, month-wise fee statuses, and outstanding balances.'),
+                      style: TextStyle(fontSize: 13, color: Colors.blueGrey.shade700),
+                    ),
+                  ],
+                );
+
+                final actionButtons = Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  alignment: isCompact ? WrapAlignment.start : WrapAlignment.end,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                        side: const BorderSide(color: Color(0xFF1E40AF)),
+                        foregroundColor: const Color(0xFF1E40AF),
+                      ),
+                      icon: const Icon(Icons.tune_rounded, size: 16),
+                      label: Text('Select Columns (${_downloadSelectedColumns.length}) ⚙️'),
+                      onPressed: () => _showDownloadColumnsDialog(customAttrs),
+                    ),
+                    OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                        side: const BorderSide(color: Color(0xFF1E40AF)),
+                        foregroundColor: const Color(0xFF1E40AF),
+                      ),
+                      icon: const Icon(Icons.copy_rounded, size: 16),
+                      label: const Text('Copy CSV 📋'),
+                      onPressed: () => _exportReportCsv(
+                        sessions: filteredSessions,
+                        months: filteredMonths,
+                        students: _students,
+                        startRange: startRange,
+                        endRange: endRange,
+                        customAttrs: customAttrs,
+                        copyOnly: true,
+                      ),
+                    ),
+                    ElevatedButton.icon(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFF1E40AF),
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                      ),
+                      icon: const Icon(Icons.download_rounded, size: 18),
+                      label: const Text('Download CSV 📥', style: TextStyle(fontWeight: FontWeight.bold)),
+                      onPressed: () => _exportReportCsv(
+                        sessions: filteredSessions,
+                        months: filteredMonths,
+                        students: _students,
+                        startRange: startRange,
+                        endRange: endRange,
+                        customAttrs: customAttrs,
+                        copyOnly: false,
+                      ),
+                    ),
+                  ],
+                );
+
+                if (isCompact) {
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      titleColumn,
+                      const SizedBox(height: 14),
+                      actionButtons,
+                    ],
+                  );
+                }
+
+                return Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(child: titleColumn),
+                    const SizedBox(width: 16),
+                    actionButtons,
+                  ],
+                );
+              },
+            ),
+            const SizedBox(height: 20),
+
+            // 3. Date / Month Range Filter & Quick Presets
+            Container(
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: const Color(0xFFF8FAFC),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: Colors.blueGrey.shade100),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  LayoutBuilder(
+                    builder: (context, dateConstraints) {
+                      final isNarrowDate = dateConstraints.maxWidth < 550;
+                      final startPicker = InkWell(
+                        onTap: () async {
+                          final picked = await showDatePicker(
+                            context: context,
+                            initialDate: startRange,
+                            firstDate: DateTime(2020),
+                            lastDate: DateTime(2035),
+                          );
+                          if (picked != null) {
+                            updateState(() => _downloadStartDate = picked);
+                          }
+                        },
+                        borderRadius: BorderRadius.circular(8),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                          decoration: BoxDecoration(
+                            color: Colors.white,
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(color: Colors.grey.shade300),
+                          ),
+                          child: Row(
+                            children: [
+                              const Icon(Icons.calendar_today_rounded, size: 16, color: Color(0xFF1E40AF)),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      currentMode == 'payments' ? 'Start Month' : 'Start Date',
+                                      style: const TextStyle(fontSize: 10, color: Colors.blueGrey, fontWeight: FontWeight.bold),
+                                    ),
+                                    Text(
+                                      currentMode == 'payments'
+                                          ? '${kMonths[startRange.month - 1]} ${startRange.year}'
+                                          : _formatDate(startRange),
+                                      style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+
+                      final endPicker = InkWell(
+                        onTap: () async {
+                          final picked = await showDatePicker(
+                            context: context,
+                            initialDate: endRange,
+                            firstDate: DateTime(2020),
+                            lastDate: DateTime(2035),
+                          );
+                          if (picked != null) {
+                            updateState(() => _downloadEndDate = picked);
+                          }
+                        },
+                        borderRadius: BorderRadius.circular(8),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                          decoration: BoxDecoration(
+                            color: Colors.white,
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(color: Colors.grey.shade300),
+                          ),
+                          child: Row(
+                            children: [
+                              const Icon(Icons.event_available_rounded, size: 16, color: Color(0xFF1E40AF)),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      currentMode == 'payments' ? 'End Month' : 'End Date',
+                                      style: const TextStyle(fontSize: 10, color: Colors.blueGrey, fontWeight: FontWeight.bold),
+                                    ),
+                                    Text(
+                                      currentMode == 'payments'
+                                          ? '${kMonths[endRange.month - 1]} ${endRange.year}'
+                                          : _formatDate(endRange),
+                                      style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+
+                      if (isNarrowDate) {
+                        return Column(
+                          children: [
+                            startPicker,
+                            const Padding(
+                              padding: EdgeInsets.symmetric(vertical: 6),
+                              child: Icon(Icons.arrow_downward_rounded, color: Colors.blueGrey, size: 18),
+                            ),
+                            endPicker,
+                          ],
+                        );
+                      }
+
+                      return Row(
+                        children: [
+                          Expanded(child: startPicker),
+                          const Padding(
+                            padding: EdgeInsets.symmetric(horizontal: 12),
+                            child: Icon(Icons.arrow_forward_rounded, color: Colors.blueGrey, size: 20),
+                          ),
+                          Expanded(child: endPicker),
+                        ],
+                      );
+                    },
+                  ),
+                  const SizedBox(height: 12),
+                  // Quick Preset Chips
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      const Text('Quick Presets:', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.blueGrey)),
+                      _buildPresetChip('Full Batch Term', () {
+                        final sStr = widget.batch['term_start_date']?.toString() ?? widget.batch['start_date']?.toString();
+                        final eStr = widget.batch['term_end_date']?.toString() ?? widget.batch['end_date']?.toString();
+                        updateState(() {
+                          _downloadStartDate = sStr != null ? DateTime.tryParse(sStr) : null;
+                          _downloadEndDate = eStr != null ? DateTime.tryParse(eStr) : null;
+                        });
+                      }),
+                      _buildPresetChip('This Month', () {
+                        final now = DateTime.now();
+                        updateState(() {
+                          _downloadStartDate = DateTime(now.year, now.month, 1);
+                          _downloadEndDate = DateTime(now.year, now.month + 1, 0);
+                        });
+                      }),
+                      _buildPresetChip('Next 3 Months', () {
+                        final now = DateTime.now();
+                        updateState(() {
+                          _downloadStartDate = DateTime(now.year, now.month, 1);
+                          _downloadEndDate = DateTime(now.year, now.month + 3, 0);
+                        });
+                      }),
+                      _buildPresetChip('Last 30 Days', () {
+                        final now = DateTime.now();
+                        updateState(() {
+                          _downloadStartDate = now.subtract(const Duration(days: 30));
+                          _downloadEndDate = now;
+                        });
+                      }),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  const Divider(height: 1),
+                  const SizedBox(height: 10),
+
+                  // Included Columns Indicator Bar
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      const Text('Included Columns:', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.blueGrey)),
+                      ..._buildActiveColumnPills(customAttrs),
+                      ActionChip(
+                        avatar: const Icon(Icons.add_rounded, size: 14, color: Color(0xFF1E40AF)),
+                        label: const Text('Add / Remove Columns', style: TextStyle(fontSize: 11, color: Color(0xFF1E40AF), fontWeight: FontWeight.bold)),
+                        backgroundColor: Colors.blue.shade50,
+                        side: const BorderSide(color: Color(0xFFBFDBFE)),
+                        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 0),
+                        onPressed: () => _showDownloadColumnsDialog(customAttrs),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 20),
+
+            // 5. Legend & Search Bar (Responsive Layout)
+            LayoutBuilder(
+              builder: (context, legendConstraints) {
+                final isNarrow = legendConstraints.maxWidth < 950;
+                final legendWidget = Wrap(
+                  spacing: 10,
+                  runSpacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    const Text('Legend:', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.blueGrey)),
+                    if (currentMode == 'payments' || currentMode == 'combined') ...[
+                      _buildLegendPill('PAID', 'Plan Covers Month', Colors.green.shade50, Colors.green.shade300, Colors.green.shade800),
+                      _buildLegendPill('PARTIAL', 'Balance Due', Colors.amber.shade50, Colors.amber.shade400, Colors.amber.shade900),
+                      _buildLegendPill('PENDING', 'Payment Due', Colors.orange.shade50, Colors.orange.shade300, Colors.orange.shade900),
+                      _buildLegendPill('UNPAID', 'No Plan / Expired', Colors.red.shade50, Colors.red.shade300, Colors.red.shade800),
+                    ],
+                    if (currentMode == 'attendance' || currentMode == 'combined') ...[
+                      _buildLegendPill('P', 'Present', Colors.green.shade50, Colors.green.shade300, Colors.green.shade800),
+                      _buildLegendPill('A', 'Absent', Colors.red.shade50, Colors.red.shade300, Colors.red.shade800),
+                    ],
+                    _buildLegendPill('Nill', 'Not Enrolled (Joined After)', Colors.grey.shade100, Colors.grey.shade300, Colors.grey.shade700),
+                  ],
+                );
+
+                final searchBox = SizedBox(
+                  width: isNarrow ? double.infinity : 240,
+                  height: 36,
+                  child: TextField(
+                    decoration: InputDecoration(
+                      hintText: 'Search student...',
+                      prefixIcon: const Icon(Icons.search_rounded, size: 16),
+                      contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 0),
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                      filled: true,
+                      fillColor: Colors.white,
+                    ),
+                    onChanged: (val) => updateState(() => _downloadSearchQuery = val),
+                  ),
+                );
+
+                if (isNarrow) {
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      legendWidget,
+                      const SizedBox(height: 12),
+                      searchBox,
+                    ],
+                  );
+                }
+
+                return Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    Expanded(child: legendWidget),
+                    const SizedBox(width: 16),
+                    searchBox,
+                  ],
+                );
+              },
+            ),
+            const SizedBox(height: 12),
+
+            // 6. Dynamic Matrix Table
+            if (displayStudents.isEmpty)
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(40),
+                decoration: BoxDecoration(
+                  color: Colors.grey.shade50,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: Colors.grey.shade200),
+                ),
+                child: const Center(
+                  child: Text('No students match the search filter.'),
+                ),
+              )
+            else
+              Container(
+                decoration: BoxDecoration(
+                  border: Border.all(color: Colors.grey.shade300),
+                  borderRadius: BorderRadius.circular(10),
+                  color: Colors.white,
+                ),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(10),
+                  child: ScrollConfiguration(
+                    behavior: ScrollConfiguration.of(context).copyWith(
+                      dragDevices: {
+                        PointerDeviceKind.touch,
+                        PointerDeviceKind.mouse,
+                        PointerDeviceKind.trackpad,
+                      },
+                    ),
+                    child: Scrollbar(
+                      controller: _downloadTableHorizontalScrollController,
+                      thumbVisibility: true,
+                      trackVisibility: true,
+                      child: SingleChildScrollView(
+                        controller: _downloadTableHorizontalScrollController,
+                        scrollDirection: Axis.horizontal,
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(minWidth: 800),
+                          child: DataTable(
+                            headingRowColor: WidgetStateProperty.all(const Color(0xFFF1F5F9)),
+                            dataRowMinHeight: 48,
+                            dataRowMaxHeight: 58,
+                            columnSpacing: 18,
+                            columns: _buildDataTableColumns(filteredSessions, filteredMonths, customAttrs, currentMode),
+                            rows: displayStudents.map((st) {
+                              return _buildDataTableRow(st, filteredSessions, filteredMonths, customAttrs, currentMode);
+                            }).toList(),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // ==========================================
+  // HELPER: REPORT MODE PILL SWITCHER
+  // ==========================================
+  Widget _buildReportModePill({
+    required String mode,
+    required String label,
+    required IconData icon,
+    required bool isActive,
+  }) {
+    return InkWell(
+      onTap: () => updateState(() => _downloadReportMode = mode),
+      borderRadius: BorderRadius.circular(10),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+        decoration: BoxDecoration(
+          color: isActive ? const Color(0xFF1E40AF) : Colors.transparent,
+          borderRadius: BorderRadius.circular(10),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 16, color: isActive ? Colors.white : Colors.blueGrey.shade700),
+            const SizedBox(width: 6),
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.bold,
+                color: isActive ? Colors.white : Colors.blueGrey.shade800,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // ==========================================
+  // HELPER: GET MONTHS IN RANGE
+  // ==========================================
+  List<DateTime> _getMonthsInRange(DateTime start, DateTime end) {
+    final list = <DateTime>[];
+    var curr = DateTime(start.year, start.month, 1);
+    final last = DateTime(end.year, end.month, 1);
+    while (!curr.isAfter(last)) {
+      list.add(curr);
+      curr = DateTime(curr.year, curr.month + 1, 1);
+    }
+    return list;
+  }
+
+  // ==========================================
+  // HELPER: CALCULATE MONTH-WISE FEE STATUS FOR STUDENT
+  // ==========================================
+  Map<String, dynamic> _getStudentMonthlyFeeStatus({
+    required Map<String, dynamic> student,
+    required DateTime monthDate,
+  }) {
+    final jDate = _getStudentJoiningDate(student);
+    final monthStart = DateTime(monthDate.year, monthDate.month, 1);
+    final monthEnd = DateTime(monthDate.year, monthDate.month + 1, 0);
+
+    // 1. Did student join after this month? -> NILL
+    if (jDate.isAfter(monthEnd)) {
+      return {
+        'code': 'NILL',
+        'label': 'Nill',
+        'status': 'nill',
+        'description': 'Student joined after this month on ${_formatDate(jDate)}',
+        'plan_name': '-',
+        'balance_due': 0.0,
+      };
+    }
+
+    // 2. Check if student has an active fee plan covering this month
+    final sId = student['id'].toString();
+    final studentFees = _feeRecords.where((f) => f['student_id']?.toString() == sId).toList();
+
+    Map<String, dynamic>? activeCoveringRecord;
+    for (final rec in studentFees) {
+      final startStr = rec['start_date']?.toString();
+      final endStr = rec['end_date']?.toString();
+      if (startStr != null && endStr != null) {
+        final pStart = DateTime.tryParse(startStr);
+        final pEnd = DateTime.tryParse(endStr);
+        if (pStart != null && pEnd != null) {
+          final planStartDay = DateTime(pStart.year, pStart.month, pStart.day);
+          final planEndDay = DateTime(pEnd.year, pEnd.month, pEnd.day);
+
+          // Covers if plan starts on or before monthEnd, and ends on or after monthStart
+          if (!planStartDay.isAfter(monthEnd) && !planEndDay.isBefore(monthStart)) {
+            activeCoveringRecord = rec;
+            break;
+          }
+        }
+      }
+    }
+
+    if (activeCoveringRecord == null) {
+      return {
+        'code': 'UNPAID',
+        'label': 'UNPAID',
+        'status': 'unpaid',
+        'description': 'No fee plan covering this month (Expired or Unpaid)',
+        'plan_name': 'No Plan',
+        'balance_due': 0.0,
+      };
+    }
+
+    final status = (activeCoveringRecord['status'] ?? 'unpaid').toString().toLowerCase();
+    final total = (activeCoveringRecord['amount_total'] ?? activeCoveringRecord['total_amount'] ?? activeCoveringRecord['amount'] as num?)?.toDouble() ?? 0.0;
+    final paid = (activeCoveringRecord['amount_paid'] as num?)?.toDouble() ?? 0.0;
+    var balance = (activeCoveringRecord['balance_due'] as num?)?.toDouble();
+    if (balance == null || (balance == 0.0 && status != 'paid')) {
+      if (total > paid) {
+        balance = total - paid;
+      } else if (status == 'pending' && total > 0) {
+        balance = total;
+      }
+    }
+    balance ??= 0.0;
+    final planName = activeCoveringRecord['plan_name'] ?? 'Plan';
+
+    if (status == 'paid' || (status != 'pending' && status != 'partial' && balance <= 0)) {
+      return {
+        'code': 'PAID',
+        'label': 'PAID',
+        'status': 'paid',
+        'description': '$planName (Fully Paid)',
+        'plan_name': planName,
+        'balance_due': 0.0,
+      };
+    } else if (status == 'partial') {
+      return {
+        'code': 'PARTIAL',
+        'label': 'PARTIAL',
+        'status': 'partial',
+        'description': '$planName (Partial - Due ₹${balance.toInt()})',
+        'plan_name': planName,
+        'balance_due': balance,
+      };
+    } else {
+      return {
+        'code': 'PENDING',
+        'label': 'PENDING',
+        'status': 'pending',
+        'description': '$planName (Payment Due ₹${balance.toInt()})',
+        'plan_name': planName,
+        'balance_due': balance,
+      };
+    }
+  }
+
+  // ==========================================
+  // DYNAMIC DATA TABLE COLUMNS & ROWS
+  // ==========================================
+  List<DataColumn> _buildDataTableColumns(
+    List<Map<String, dynamic>> filteredSessions,
+    List<DateTime> filteredMonths,
+    List<Map<String, dynamic>> customAttrs,
+    String reportMode,
+  ) {
+    final cols = <DataColumn>[];
+
+    // 1. Student Name (Always present)
+    if (_downloadSelectedColumns.contains('name')) {
+      cols.add(const DataColumn(label: Text('Student', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12))));
+    }
+
+    // 2. Profile attributes
+    if (_downloadSelectedColumns.contains('roll_number')) {
+      cols.add(const DataColumn(label: Text('Roll #', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12))));
+    }
+    if (_downloadSelectedColumns.contains('phone')) {
+      cols.add(const DataColumn(label: Text('Phone', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12))));
+    }
+    if (_downloadSelectedColumns.contains('email')) {
+      cols.add(const DataColumn(label: Text('Email', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12))));
+    }
+    if (_downloadSelectedColumns.contains('address')) {
+      cols.add(const DataColumn(label: Text('Address', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12))));
+    }
+    if (_downloadSelectedColumns.contains('dob')) {
+      cols.add(const DataColumn(label: Text('DOB', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12))));
+    }
+    if (_downloadSelectedColumns.contains('rank')) {
+      cols.add(const DataColumn(label: Text('Progression', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12))));
+    }
+    if (_downloadSelectedColumns.contains('joining_date')) {
+      cols.add(const DataColumn(label: Text('Joining Date', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12))));
+    }
+
+    // Custom registration fields
+    for (final attr in customAttrs) {
+      final key = attr['name']?.toString() ?? '';
+      if (key.isNotEmpty && _downloadSelectedColumns.contains('custom_$key')) {
+        cols.add(DataColumn(label: Text(key, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12))));
+      }
+    }
+
+    // Active Plan Name (for payment / combined mode)
+    if (reportMode == 'payments' || reportMode == 'combined') {
+      if (_downloadSelectedColumns.contains('plan_name')) {
+        cols.add(const DataColumn(label: Text('Active Plan', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12))));
+      }
+    }
+
+    // 3. Date-wise Attendance Sessions (Attendance or Combined mode)
+    if (reportMode == 'attendance' || reportMode == 'combined') {
+      if (_downloadSelectedColumns.contains('sessions')) {
+        for (final sess in filteredSessions) {
+          final sDateStr = sess['session_date']?.toString();
+          final sDate = sDateStr != null ? DateTime.tryParse(sDateStr) : null;
+          final headerTitle = sDate != null ? '${sDate.day} ${kMonthsShort[sDate.month - 1]}' : (sDateStr ?? '-');
+          final sessTitle = sess['title'] ?? 'Session';
+          cols.add(
+            DataColumn(
+              label: Tooltip(
+                message: '$sessTitle\nDate: $sDateStr',
+                child: Text(
+                  headerTitle,
+                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: Color(0xFF1E40AF)),
+                ),
+              ),
+            ),
+          );
+        }
+      }
+
+      // Summary attendance columns
+      if (_downloadSelectedColumns.contains('eligible')) {
+        cols.add(const DataColumn(label: Text('Eligible', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12))));
+      }
+      if (_downloadSelectedColumns.contains('present')) {
+        cols.add(const DataColumn(label: Text('Present', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: Colors.green))));
+      }
+      if (_downloadSelectedColumns.contains('absent')) {
+        cols.add(const DataColumn(label: Text('Absent', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: Colors.red))));
+      }
+      if (_downloadSelectedColumns.contains('attendance_pct')) {
+        cols.add(const DataColumn(label: Text('Attendance %', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12))));
+      }
+    }
+
+    // 4. Month-wise Payment Matrix Columns (Payments or Combined mode)
+    if (reportMode == 'payments' || reportMode == 'combined') {
+      for (final m in filteredMonths) {
+        final mLabel = '${kMonthsShort[m.month - 1]} ${m.year}';
+        cols.add(
+          DataColumn(
+            label: Text(
+              mLabel,
+              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: Color(0xFF0F766E)),
+            ),
+          ),
+        );
+      }
+
+      if (_downloadSelectedColumns.contains('paid_months')) {
+        cols.add(const DataColumn(label: Text('Paid Months', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: Colors.green))));
+      }
+      if (_downloadSelectedColumns.contains('unpaid_months')) {
+        cols.add(const DataColumn(label: Text('Unpaid Months', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: Colors.red))));
+      }
+      if (_downloadSelectedColumns.contains('balance_due')) {
+        cols.add(const DataColumn(label: Text('Balance Due', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: Colors.deepOrange))));
+      }
+    }
+
+    return cols;
+  }
+
+  DataRow _buildDataTableRow(
+    Map<String, dynamic> st,
+    List<Map<String, dynamic>> filteredSessions,
+    List<DateTime> filteredMonths,
+    List<Map<String, dynamic>> customAttrs,
+    String reportMode,
+  ) {
+    final sId = st['id'].toString();
+    final name = st['full_name'] ?? 'Student';
+    final roll = st['roll_number'] ?? '-';
+    final phone = st['phone'] ?? '-';
+    final email = st['email'] ?? '-';
+    final customData = st['custom_data'] is Map ? Map<String, dynamic>.from(st['custom_data']) : <String, dynamic>{};
+    final address = (customData['address'] ?? '-').toString();
+    final dob = (st['date_of_birth'] ?? customData['dob'] ?? '-').toString();
+    final jDate = _getStudentJoiningDate(st);
+
+    String rankName = '-';
+    final lvlId = st['current_level_id'];
+    if (lvlId != null) {
+      final l = _levels.firstWhere((x) => x['id'] == lvlId, orElse: () => {});
+      if (l.isNotEmpty) rankName = l['name'] ?? '-';
+    }
+
+    // Active fee record for student
+    final studentFees = _feeRecords.where((f) => f['student_id']?.toString() == sId).toList();
+    studentFees.sort((a, b) {
+      final aEnd = a['end_date']?.toString() ?? '';
+      final bEnd = b['end_date']?.toString() ?? '';
+      return bEnd.compareTo(aEnd);
+    });
+    final activePlan = studentFees.isNotEmpty ? studentFees.first : null;
+    final planName = activePlan?['plan_name'] ?? 'No Active Plan';
+    final double totalStudentBalance = studentFees.fold(0.0, (acc, cur) => acc + ((cur['balance_due'] as num?)?.toDouble() ?? 0.0));
+
+    // Attendance computation
+    int eligibleCount = 0;
+    int presentCount = 0;
+    final List<DataCell> sessionCells = [];
+
+    for (final sess in filteredSessions) {
+      final sDateStr = sess['session_date']?.toString();
+      final sDate = sDateStr != null ? DateTime.tryParse(sDateStr) : null;
+      final sDay = sDate != null ? DateTime(sDate.year, sDate.month, sDate.day) : DateTime(2000);
+
+      if (sDay.isBefore(jDate)) {
+        sessionCells.add(
+          DataCell(
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+              decoration: BoxDecoration(
+                color: Colors.grey.shade100,
+                borderRadius: BorderRadius.circular(6),
+                border: Border.all(color: Colors.grey.shade300),
+              ),
+              child: Tooltip(
+                message: 'Student joined on ${_formatDate(jDate)}.\nNot enrolled for this class.',
+                child: Text('Nill', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.grey.shade600)),
+              ),
+            ),
+          ),
+        );
+      } else {
+        eligibleCount++;
+        final rec = _allBatchAttendance.firstWhere(
+          (r) =>
+              r['student_id']?.toString() == sId &&
+              (r['session_id'] == sess['id'] || r['session_date']?.toString() == sDateStr),
+          orElse: () => {},
+        );
+        final isP = rec['status'] == 'present';
+        if (isP) presentCount++;
+
+        sessionCells.add(
+          DataCell(
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              decoration: BoxDecoration(
+                color: isP ? Colors.green.shade50 : Colors.red.shade50,
+                borderRadius: BorderRadius.circular(6),
+                border: Border.all(color: isP ? Colors.green.shade300 : Colors.red.shade300),
+              ),
+              child: Text(
+                isP ? 'P' : 'A',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.bold,
+                  color: isP ? Colors.green.shade800 : Colors.red.shade800,
+                ),
+              ),
+            ),
+          ),
+        );
+      }
+    }
+
+    final absentCount = eligibleCount - presentCount;
+    final double pct = eligibleCount > 0 ? ((presentCount / eligibleCount) * 100) : 0.0;
+
+    // Monthly Fee computation
+    int studentPaidMonths = 0;
+    int studentUnpaidMonths = 0;
+    final List<DataCell> monthCells = [];
+
+    for (final m in filteredMonths) {
+      final feeStatus = _getStudentMonthlyFeeStatus(student: st, monthDate: m);
+      final code = feeStatus['code'];
+      if (code == 'PAID') studentPaidMonths++;
+      if (code == 'UNPAID') studentUnpaidMonths++;
+
+      Color bg = Colors.grey.shade100;
+      Color border = Colors.grey.shade300;
+      Color text = Colors.grey.shade700;
+
+      if (code == 'PAID') {
+        bg = Colors.green.shade50;
+        border = Colors.green.shade300;
+        text = Colors.green.shade800;
+      } else if (code == 'PARTIAL') {
+        bg = Colors.amber.shade50;
+        border = Colors.amber.shade400;
+        text = Colors.amber.shade900;
+      } else if (code == 'PENDING') {
+        bg = Colors.orange.shade50;
+        border = Colors.orange.shade300;
+        text = Colors.orange.shade900;
+      } else if (code == 'UNPAID') {
+        bg = Colors.red.shade50;
+        border = Colors.red.shade300;
+        text = Colors.red.shade800;
+      }
+
+      final double due = (feeStatus['balance_due'] as num?)?.toDouble() ?? 0.0;
+      final bool showAmount = (code == 'PENDING' || code == 'PARTIAL') && due > 0;
+      final String dueText = due == due.toInt() ? '₹${due.toInt()}' : '₹${due.toStringAsFixed(2)}';
+
+      monthCells.add(
+        DataCell(
+          Tooltip(
+            message: '${feeStatus['description']}',
+            child: showAmount
+                ? Column(
+                    mainAxisSize: MainAxisSize.min,
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: bg,
+                          borderRadius: BorderRadius.circular(5),
+                          border: Border.all(color: border),
+                        ),
+                        child: Text(
+                          code,
+                          style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: text),
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        dueText,
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.bold,
+                          color: code == 'PENDING' ? Colors.orange.shade900 : Colors.amber.shade900,
+                        ),
+                      ),
+                    ],
+                  )
+                : Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: bg,
+                      borderRadius: BorderRadius.circular(6),
+                      border: Border.all(color: border),
+                    ),
+                    child: Text(
+                      code == 'PARTIAL' ? 'PARTIAL' : (code == 'NILL' ? 'Nill' : code),
+                      style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: text),
+                    ),
+                  ),
+          ),
+        ),
+      );
+    }
+
+    final cells = <DataCell>[];
+
+    // Profile columns
+    if (_downloadSelectedColumns.contains('name')) {
+      cells.add(
+        DataCell(
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              CircleAvatar(
+                radius: 12,
+                backgroundColor: const Color(0xFFEFF6FF),
+                child: Text(
+                  name.isNotEmpty ? name[0].toUpperCase() : 'S',
+                  style: const TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Color(0xFF1E40AF)),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Text(name, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+            ],
+          ),
+        ),
+      );
+    }
+    if (_downloadSelectedColumns.contains('roll_number')) cells.add(DataCell(Text(roll, style: const TextStyle(fontSize: 12))));
+    if (_downloadSelectedColumns.contains('phone')) cells.add(DataCell(Text(phone, style: const TextStyle(fontSize: 12))));
+    if (_downloadSelectedColumns.contains('email')) cells.add(DataCell(Text(email, style: const TextStyle(fontSize: 12))));
+    if (_downloadSelectedColumns.contains('address')) cells.add(DataCell(Text(address, style: const TextStyle(fontSize: 12))));
+    if (_downloadSelectedColumns.contains('dob')) cells.add(DataCell(Text(dob, style: const TextStyle(fontSize: 12))));
+    if (_downloadSelectedColumns.contains('rank')) cells.add(DataCell(Text(rankName, style: const TextStyle(fontSize: 12))));
+    if (_downloadSelectedColumns.contains('joining_date')) {
+      cells.add(
+        DataCell(
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+            decoration: BoxDecoration(
+              color: Colors.blue.shade50,
+              borderRadius: BorderRadius.circular(4),
+              border: Border.all(color: Colors.blue.shade200),
+            ),
+            child: Text(
+              _formatDate(jDate),
+              style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.blue.shade900),
+            ),
+          ),
+        ),
+      );
+    }
+
+    for (final attr in customAttrs) {
+      final key = attr['name']?.toString() ?? '';
+      if (key.isNotEmpty && _downloadSelectedColumns.contains('custom_$key')) {
+        final val = (customData[key] ?? '-').toString();
+        cells.add(DataCell(Text(val, style: const TextStyle(fontSize: 12))));
+      }
+    }
+
+    // Active Plan Name
+    if (reportMode == 'payments' || reportMode == 'combined') {
+      if (_downloadSelectedColumns.contains('plan_name')) {
+        cells.add(
+          DataCell(
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+              decoration: BoxDecoration(color: Colors.purple.shade50, borderRadius: BorderRadius.circular(6)),
+              child: Text(planName, style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.purple.shade900)),
+            ),
+          ),
+        );
+      }
+    }
+
+    // Attendance columns
+    if (reportMode == 'attendance' || reportMode == 'combined') {
+      if (_downloadSelectedColumns.contains('sessions')) cells.addAll(sessionCells);
+      if (_downloadSelectedColumns.contains('eligible')) cells.add(DataCell(Text('$eligibleCount', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12))));
+      if (_downloadSelectedColumns.contains('present')) cells.add(DataCell(Text('$presentCount', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: Colors.green))));
+      if (_downloadSelectedColumns.contains('absent')) cells.add(DataCell(Text('$absentCount', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: Colors.red))));
+      if (_downloadSelectedColumns.contains('attendance_pct')) {
+        cells.add(
+          DataCell(
+            eligibleCount > 0
+                ? Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: pct >= 75 ? Colors.green.shade50 : Colors.red.shade50,
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                    child: Text(
+                      '${pct.toStringAsFixed(1)}%',
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.bold,
+                        color: pct >= 75 ? Colors.green.shade900 : Colors.red.shade900,
+                      ),
+                    ),
+                  )
+                : const Text('N/A (Joined Later)', style: TextStyle(fontSize: 10, color: Colors.grey)),
+          ),
+        );
+      }
+    }
+
+    // Monthly Fee Matrix columns
+    if (reportMode == 'payments' || reportMode == 'combined') {
+      cells.addAll(monthCells);
+      if (_downloadSelectedColumns.contains('paid_months')) {
+        cells.add(DataCell(Text('$studentPaidMonths', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: Colors.green))));
+      }
+      if (_downloadSelectedColumns.contains('unpaid_months')) {
+        cells.add(DataCell(Text('$studentUnpaidMonths', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: Colors.red))));
+      }
+      if (_downloadSelectedColumns.contains('balance_due')) {
+        cells.add(
+          DataCell(
+            Text(
+              '₹${totalStudentBalance.toInt()}',
+              style: TextStyle(
+                fontWeight: FontWeight.bold,
+                fontSize: 12,
+                color: totalStudentBalance > 0 ? Colors.deepOrange.shade800 : Colors.green.shade800,
+              ),
+            ),
+          ),
+        );
+      }
+    }
+
+    return DataRow(cells: cells);
+  }
+
+  // ==========================================
+  // CUSTOMIZE COLUMNS DIALOG
+  // ==========================================
+  void _showDownloadColumnsDialog(List<Map<String, dynamic>> customAttrs) {
+    final tempCols = Set<String>.from(_downloadSelectedColumns);
+    final reportMode = _downloadReportMode;
+
+    showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlgState) {
+          void toggle(String id) {
+            setDlgState(() {
+              if (tempCols.contains(id)) {
+                tempCols.remove(id);
+              } else {
+                tempCols.add(id);
+              }
+            });
+          }
+
+          return AlertDialog(
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            title: const Row(
+              children: [
+                Icon(Icons.view_column_rounded, color: Color(0xFF1E40AF)),
+                SizedBox(width: 8),
+                Text('Customize Export Columns', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+              ],
+            ),
+            content: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxWidth: 520,
+                maxHeight: MediaQuery.of(ctx).size.height * 0.75,
+              ),
+              child: SizedBox(
+                width: 520,
+                child: SingleChildScrollView(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Choose which profile attributes, date sessions, and month-wise payment metrics appear in the table and CSV export:',
+                      style: TextStyle(fontSize: 12, color: Colors.blueGrey),
+                    ),
+                    const SizedBox(height: 16),
+
+                    // SECTION 1: Student Profile
+                    _buildColumnSectionHeader('1. Student Profile Fields'),
+                    CheckboxListTile(
+                      dense: true,
+                      title: const Text('Student Full Name (Required)', style: TextStyle(fontWeight: FontWeight.bold)),
+                      subtitle: const Text('Primary row identifier', style: TextStyle(fontSize: 11)),
+                      value: true,
+                      onChanged: null,
+                    ),
+                    CheckboxListTile(dense: true, title: const Text('Roll Number'), value: tempCols.contains('roll_number'), onChanged: (_) => toggle('roll_number')),
+                    CheckboxListTile(dense: true, title: const Text('Phone Number'), value: tempCols.contains('phone'), onChanged: (_) => toggle('phone')),
+                    CheckboxListTile(dense: true, title: const Text('Email Address'), value: tempCols.contains('email'), onChanged: (_) => toggle('email')),
+                    CheckboxListTile(
+                      dense: true,
+                      title: const Text('Physical Address'),
+                      subtitle: const Text('Student address from profile', style: TextStyle(fontSize: 11)),
+                      value: tempCols.contains('address'),
+                      onChanged: (_) => toggle('address'),
+                    ),
+                    CheckboxListTile(dense: true, title: const Text('Date of Birth (DOB)'), value: tempCols.contains('dob'), onChanged: (_) => toggle('dob')),
+                    CheckboxListTile(dense: true, title: const Text('Progression / Level / Rank'), value: tempCols.contains('rank'), onChanged: (_) => toggle('rank')),
+                    CheckboxListTile(
+                      dense: true,
+                      title: const Text('Student Joining Date'),
+                      subtitle: const Text('Identifies when the student joined the batch', style: TextStyle(fontSize: 11)),
+                      value: tempCols.contains('joining_date'),
+                      onChanged: (_) => toggle('joining_date'),
+                    ),
+
+                    for (final attr in customAttrs) ...[
+                      CheckboxListTile(
+                        dense: true,
+                        title: Text('Custom Field: ${attr['name']}'),
+                        value: tempCols.contains('custom_${attr['name']}'),
+                        onChanged: (_) => toggle('custom_${attr['name']}'),
+                      ),
+                    ],
+
+                    const SizedBox(height: 14),
+
+                    // SECTION 2: Attendance Sessions History
+                    if (reportMode == 'attendance' || reportMode == 'combined') ...[
+                      _buildColumnSectionHeader('2. Class Sessions History'),
+                      CheckboxListTile(
+                        dense: true,
+                        title: const Text('Date-wise Attendance Sessions', style: TextStyle(fontWeight: FontWeight.bold)),
+                        subtitle: const Text('Class date columns with P = Present, A = Absent, Nill = Joined Later', style: TextStyle(fontSize: 11)),
+                        value: tempCols.contains('sessions'),
+                        onChanged: (_) => toggle('sessions'),
+                      ),
+                      CheckboxListTile(dense: true, title: const Text('Eligible Classes Count'), value: tempCols.contains('eligible'), onChanged: (_) => toggle('eligible')),
+                      CheckboxListTile(dense: true, title: const Text('Total Present Count'), value: tempCols.contains('present'), onChanged: (_) => toggle('present')),
+                      CheckboxListTile(dense: true, title: const Text('Total Absent Count'), value: tempCols.contains('absent'), onChanged: (_) => toggle('absent')),
+                      CheckboxListTile(dense: true, title: const Text('Attendance Percentage (%)'), value: tempCols.contains('attendance_pct'), onChanged: (_) => toggle('attendance_pct')),
+                      const SizedBox(height: 14),
+                    ],
+
+                    // SECTION 3: Payment & Fee Statuses
+                    if (reportMode == 'payments' || reportMode == 'combined') ...[
+                      _buildColumnSectionHeader('3. Month-Wise Fee & Payment Metrics'),
+                      CheckboxListTile(
+                        dense: true,
+                        title: const Text('Active Fee Plan Name'),
+                        subtitle: const Text('e.g. 2 Months Plan, Monthly, Quarterly', style: TextStyle(fontSize: 11)),
+                        value: tempCols.contains('plan_name'),
+                        onChanged: (_) => toggle('plan_name'),
+                      ),
+                      CheckboxListTile(
+                        dense: true,
+                        title: const Text('Total Paid Months Count'),
+                        subtitle: const Text('Total months where plan covers and fee is cleared', style: TextStyle(fontSize: 11)),
+                        value: tempCols.contains('paid_months'),
+                        onChanged: (_) => toggle('paid_months'),
+                      ),
+                      CheckboxListTile(
+                        dense: true,
+                        title: const Text('Total Unpaid Months Count'),
+                        subtitle: const Text('Months where student had no active plan or expired', style: TextStyle(fontSize: 11)),
+                        value: tempCols.contains('unpaid_months'),
+                        onChanged: (_) => toggle('unpaid_months'),
+                      ),
+                      CheckboxListTile(
+                        dense: true,
+                        title: const Text('Total Balance Due (₹)'),
+                        subtitle: const Text('Outstanding fee balance across student plans', style: TextStyle(fontSize: 11)),
+                        value: tempCols.contains('balance_due'),
+                        onChanged: (_) => toggle('balance_due'),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          ),
+            actions: [
+              TextButton(
+                onPressed: () {
+                  setDlgState(() {
+                    tempCols.addAll([
+                      'name',
+                      'roll_number',
+                      'phone',
+                      'email',
+                      'address',
+                      'dob',
+                      'rank',
+                      'joining_date',
+                      'sessions',
+                      'eligible',
+                      'present',
+                      'absent',
+                      'attendance_pct',
+                      'plan_name',
+                      'paid_months',
+                      'unpaid_months',
+                      'balance_due',
+                    ]);
+                    for (final a in customAttrs) {
+                      tempCols.add('custom_${a['name']}');
+                    }
+                  });
+                },
+                child: const Text('Select All'),
+              ),
+              TextButton(
+                onPressed: () {
+                  setDlgState(() {
+                    tempCols.clear();
+                    tempCols.addAll([
+                      'name',
+                      'roll_number',
+                      'phone',
+                      'address',
+                      'rank',
+                      'joining_date',
+                      'plan_name',
+                      'sessions',
+                      'eligible',
+                      'present',
+                      'absent',
+                      'attendance_pct',
+                      'paid_months',
+                      'unpaid_months',
+                      'balance_due',
+                    ]);
+                  });
+                },
+                child: const Text('Reset Defaults'),
+              ),
+              TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+              ElevatedButton(
+                style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF1E40AF), foregroundColor: Colors.white),
+                onPressed: () {
+                  Navigator.pop(ctx);
+                  updateState(() {
+                    _downloadSelectedColumns = tempCols;
+                  });
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text('Columns updated! Showing ${tempCols.length} columns. ✅')),
+                  );
+                },
+                child: const Text('Apply Columns'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildColumnSectionHeader(String title) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      margin: const EdgeInsets.only(bottom: 6),
+      decoration: BoxDecoration(color: const Color(0xFFEFF6FF), borderRadius: BorderRadius.circular(6)),
+      child: Text(title, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: Color(0xFF1E40AF))),
+    );
+  }
+
+  // ==========================================
+  // CSV EXPORT LOGIC WITH DYNAMIC COLUMNS & PAYMENT MATRIX
+  // ==========================================
+  Future<void> _exportReportCsv({
+    required List<Map<String, dynamic>> sessions,
+    required List<DateTime> months,
+    required List<Map<String, dynamic>> students,
+    required DateTime startRange,
+    required DateTime endRange,
+    required List<Map<String, dynamic>> customAttrs,
+    required bool copyOnly,
+  }) async {
+    final buffer = StringBuffer();
+    final reportMode = _downloadReportMode;
+
+    // 1. Build Dynamic Headers
+    final headers = <String>[];
+    if (_downloadSelectedColumns.contains('name')) headers.add('"Student Name"');
+    if (_downloadSelectedColumns.contains('roll_number')) headers.add('"Roll Number"');
+    if (_downloadSelectedColumns.contains('phone')) headers.add('"Phone"');
+    if (_downloadSelectedColumns.contains('email')) headers.add('"Email"');
+    if (_downloadSelectedColumns.contains('address')) headers.add('"Address"');
+    if (_downloadSelectedColumns.contains('dob')) headers.add('"Date of Birth"');
+    if (_downloadSelectedColumns.contains('rank')) headers.add('"Progression / Level"');
+    if (_downloadSelectedColumns.contains('joining_date')) headers.add('"Joining Date"');
+
+    for (final attr in customAttrs) {
+      final key = attr['name']?.toString() ?? '';
+      if (key.isNotEmpty && _downloadSelectedColumns.contains('custom_$key')) {
+        headers.add('"$key"');
+      }
+    }
+
+    if (reportMode == 'payments' || reportMode == 'combined') {
+      if (_downloadSelectedColumns.contains('plan_name')) headers.add('"Active Plan"');
+    }
+
+    if (reportMode == 'attendance' || reportMode == 'combined') {
+      if (_downloadSelectedColumns.contains('sessions')) {
+        for (final s in sessions) {
+          final sDateStr = s['session_date']?.toString();
+          final sDate = sDateStr != null ? DateTime.tryParse(sDateStr) : null;
+          final label = sDate != null ? '${sDate.day} ${kMonthsShort[sDate.month - 1]}' : (sDateStr ?? '-');
+          headers.add('"$label"');
+        }
+      }
+      if (_downloadSelectedColumns.contains('eligible')) headers.add('"Eligible Classes"');
+      if (_downloadSelectedColumns.contains('present')) headers.add('"Present"');
+      if (_downloadSelectedColumns.contains('absent')) headers.add('"Absent"');
+      if (_downloadSelectedColumns.contains('attendance_pct')) headers.add('"Attendance %"');
+    }
+
+    if (reportMode == 'payments' || reportMode == 'combined') {
+      for (final m in months) {
+        headers.add('"${kMonthsShort[m.month - 1]} ${m.year}"');
+      }
+      if (_downloadSelectedColumns.contains('paid_months')) headers.add('"Paid Months"');
+      if (_downloadSelectedColumns.contains('unpaid_months')) headers.add('"Unpaid Months"');
+      if (_downloadSelectedColumns.contains('balance_due')) headers.add('"Balance Due (INR)"');
+    }
+
+    buffer.writeln(headers.join(','));
+
+    // 2. Data rows
+    for (final st in students) {
+      final sId = st['id'].toString();
+      final name = st['full_name'] ?? 'Unnamed';
+      final roll = st['roll_number'] ?? '-';
+      final phone = st['phone'] ?? '-';
+      final email = st['email'] ?? '-';
+      final customData = st['custom_data'] is Map ? Map<String, dynamic>.from(st['custom_data']) : <String, dynamic>{};
+      final address = (customData['address'] ?? '-').toString();
+      final dob = (st['date_of_birth'] ?? customData['dob'] ?? '-').toString();
+      final jDate = _getStudentJoiningDate(st);
+      final jDateStr = '${jDate.day} ${kMonthsShort[jDate.month - 1]} ${jDate.year}';
+
+      String rankName = '-';
+      final lvlId = st['current_level_id'];
+      if (lvlId != null) {
+        final l = _levels.firstWhere((x) => x['id'] == lvlId, orElse: () => {});
+        if (l.isNotEmpty) rankName = l['name'] ?? '-';
+      }
+
+      // Fee data
+      final studentFees = _feeRecords.where((f) => f['student_id']?.toString() == sId).toList();
+      studentFees.sort((a, b) {
+        final aEnd = a['end_date']?.toString() ?? '';
+        final bEnd = b['end_date']?.toString() ?? '';
+        return bEnd.compareTo(aEnd);
+      });
+      final activePlan = studentFees.isNotEmpty ? studentFees.first : null;
+      final planName = activePlan?['plan_name'] ?? 'No Plan';
+      final double totalBalance = studentFees.fold(0.0, (acc, cur) => acc + ((cur['balance_due'] as num?)?.toDouble() ?? 0.0));
+
+      // Attendance computation
+      int eligibleCount = 0;
+      int presentCount = 0;
+      final List<String> sessionCells = [];
+
+      for (final sess in sessions) {
+        final sDateStr = sess['session_date']?.toString();
+        final sDate = sDateStr != null ? DateTime.tryParse(sDateStr) : null;
+        final sDay = sDate != null ? DateTime(sDate.year, sDate.month, sDate.day) : DateTime(2000);
+
+        if (sDay.isBefore(jDate)) {
+          sessionCells.add('"NILL"');
+        } else {
+          eligibleCount++;
+          final rec = _allBatchAttendance.firstWhere(
+            (r) =>
+                r['student_id']?.toString() == sId &&
+                (r['session_id'] == sess['id'] || r['session_date']?.toString() == sDateStr),
+            orElse: () => {},
+          );
+          final isP = rec['status'] == 'present';
+          if (isP) {
+            presentCount++;
+            sessionCells.add('"P"');
+          } else {
+            sessionCells.add('"A"');
+          }
+        }
+      }
+
+      final absentCount = eligibleCount - presentCount;
+      final pctStr = eligibleCount > 0 ? '${((presentCount / eligibleCount) * 100).toStringAsFixed(1)}%' : 'N/A';
+
+      // Monthly Fee computation
+      int paidMonthsCount = 0;
+      int unpaidMonthsCount = 0;
+      final List<String> monthCells = [];
+
+      for (final m in months) {
+        final feeStatus = _getStudentMonthlyFeeStatus(student: st, monthDate: m);
+        final code = feeStatus['code'];
+        if (code == 'PAID') paidMonthsCount++;
+        if (code == 'UNPAID') unpaidMonthsCount++;
+        final double due = (feeStatus['balance_due'] as num?)?.toDouble() ?? 0.0;
+        if ((code == 'PENDING' || code == 'PARTIAL') && due > 0) {
+          final amtStr = due == due.toInt() ? '₹${due.toInt()}' : '₹${due.toStringAsFixed(2)}';
+          monthCells.add('"$code ($amtStr)"');
+        } else {
+          monthCells.add('"$code"');
+        }
+      }
+
+      final row = <dynamic>[];
+      if (_downloadSelectedColumns.contains('name')) row.add('"$name"');
+      if (_downloadSelectedColumns.contains('roll_number')) row.add('"$roll"');
+      if (_downloadSelectedColumns.contains('phone')) row.add('"$phone"');
+      if (_downloadSelectedColumns.contains('email')) row.add('"$email"');
+      if (_downloadSelectedColumns.contains('address')) row.add('"$address"');
+      if (_downloadSelectedColumns.contains('dob')) row.add('"$dob"');
+      if (_downloadSelectedColumns.contains('rank')) row.add('"$rankName"');
+      if (_downloadSelectedColumns.contains('joining_date')) row.add('"$jDateStr"');
+
+      for (final attr in customAttrs) {
+        final key = attr['name']?.toString() ?? '';
+        if (key.isNotEmpty && _downloadSelectedColumns.contains('custom_$key')) {
+          final val = (customData[key] ?? '-').toString();
+          row.add('"$val"');
+        }
+      }
+
+      if (reportMode == 'payments' || reportMode == 'combined') {
+        if (_downloadSelectedColumns.contains('plan_name')) row.add('"$planName"');
+      }
+
+      if (reportMode == 'attendance' || reportMode == 'combined') {
+        if (_downloadSelectedColumns.contains('sessions')) row.addAll(sessionCells);
+        if (_downloadSelectedColumns.contains('eligible')) row.add(eligibleCount);
+        if (_downloadSelectedColumns.contains('present')) row.add(presentCount);
+        if (_downloadSelectedColumns.contains('absent')) row.add(absentCount);
+        if (_downloadSelectedColumns.contains('attendance_pct')) row.add('"$pctStr"');
+      }
+
+      if (reportMode == 'payments' || reportMode == 'combined') {
+        row.addAll(monthCells);
+        if (_downloadSelectedColumns.contains('paid_months')) row.add(paidMonthsCount);
+        if (_downloadSelectedColumns.contains('unpaid_months')) row.add(unpaidMonthsCount);
+        if (_downloadSelectedColumns.contains('balance_due')) row.add(totalBalance.toInt());
+      }
+
+      buffer.writeln(row.join(','));
+    }
+
+    final csvContent = buffer.toString();
+    final sDateFormatted = '${startRange.year}-${startRange.month.toString().padLeft(2, '0')}-${startRange.day.toString().padLeft(2, '0')}';
+    final eDateFormatted = '${endRange.year}-${endRange.month.toString().padLeft(2, '0')}-${endRange.day.toString().padLeft(2, '0')}';
+    final batchName = (widget.batch['name'] ?? 'batch').toString().replaceAll(RegExp(r'\s+'), '_');
+    final modePrefix = reportMode == 'payments' ? 'fees' : (reportMode == 'combined' ? 'master_report' : 'attendance');
+    final fileName = '${modePrefix}_${batchName}_${sDateFormatted}_to_$eDateFormatted.csv';
+
+    await Clipboard.setData(ClipboardData(text: csvContent));
+
+    if (copyOnly) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Report CSV copied to clipboard! 📋 Paste it directly into Excel or Google Sheets.'),
+            backgroundColor: Color(0xFF1E40AF),
+          ),
+        );
+      }
+      return;
+    }
+
+    final savedPath = await downloadFile(fileName, csvContent);
+
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Downloaded "$fileName"! ${savedPath != null ? "($savedPath)" : ""}'),
+          backgroundColor: Colors.green.shade800,
+          duration: const Duration(seconds: 4),
+          action: SnackBarAction(
+            label: 'View CSV',
+            textColor: Colors.amber,
+            onPressed: () => _showCsvPreviewDialog(fileName, csvContent),
+          ),
+        ),
+      );
+    }
+  }
+
+  // Active column chips bar
+  List<Widget> _buildActiveColumnPills(List<Map<String, dynamic>> customAttrs) {
+    final pills = <Widget>[];
+
+    final labels = {
+      'name': 'Name',
+      'roll_number': 'Roll #',
+      'phone': 'Phone',
+      'email': 'Email',
+      'address': 'Address',
+      'dob': 'DOB',
+      'rank': 'Level',
+      'joining_date': 'Joining Date',
+      'plan_name': 'Plan Name',
+      'sessions': 'Sessions',
+      'eligible': 'Eligible',
+      'present': 'Present',
+      'absent': 'Absent',
+      'attendance_pct': 'Attendance %',
+      'paid_months': 'Paid Months',
+      'unpaid_months': 'Unpaid Months',
+      'balance_due': 'Balance Due',
+    };
+
+    for (final key in _downloadSelectedColumns) {
+      String displayLabel = labels[key] ?? key;
+      if (key.startsWith('custom_')) {
+        displayLabel = key.replaceFirst('custom_', '');
+      }
+
+      final isName = key == 'name';
+      pills.add(
+        Chip(
+          label: Text(displayLabel, style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600)),
+          backgroundColor: isName ? Colors.grey.shade100 : Colors.white,
+          side: BorderSide(color: isName ? Colors.grey.shade300 : const Color(0xFFBFDBFE)),
+          deleteIcon: isName ? null : const Icon(Icons.close_rounded, size: 14),
+          onDeleted: isName
+              ? null
+              : () {
+                  updateState(() {
+                    _downloadSelectedColumns.remove(key);
+                  });
+                },
+          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 0),
+          visualDensity: VisualDensity.compact,
+        ),
+      );
+    }
+
+    return pills;
+  }
+
+  // Raw CSV Preview Dialog
+  void _showCsvPreviewDialog(String fileName, String content) {
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: Row(
+          children: [
+            const Icon(Icons.table_view_rounded, color: Color(0xFF1E40AF)),
+            const SizedBox(width: 8),
+            Expanded(child: Text(fileName, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold))),
+          ],
+        ),
+        content: SizedBox(
+          width: 600,
+          height: 350,
+          child: Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: Colors.grey.shade50,
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: Colors.grey.shade300),
+            ),
+            child: Scrollbar(
+              thumbVisibility: true,
+              child: SingleChildScrollView(
+                scrollDirection: Axis.vertical,
+                child: Scrollbar(
+                  thumbVisibility: true,
+                  notificationPredicate: (notif) => notif.depth == 0,
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: SelectableText(
+                      content,
+                      style: const TextStyle(fontFamily: 'monospace', fontSize: 11),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close')),
+          ElevatedButton.icon(
+            style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF1E40AF), foregroundColor: Colors.white),
+            icon: const Icon(Icons.copy_rounded, size: 16),
+            label: const Text('Copy to Clipboard'),
+            onPressed: () {
+              Clipboard.setData(ClipboardData(text: content));
+              Navigator.pop(ctx);
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(content: Text('CSV copied to clipboard! 📋')),
+              );
+            },
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ==========================================
+  // WIDGET HELPERS
+  // ==========================================
+  Widget _buildPresetChip(String label, VoidCallback onTap) {
+    return ActionChip(
+      label: Text(label, style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFF1E40AF))),
+      backgroundColor: Colors.white,
+      side: const BorderSide(color: Color(0xFFBFDBFE)),
+      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+      onPressed: onTap,
+    );
+  }
+
+  Widget _buildLegendPill(String code, String label, Color bg, Color border, Color text) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+          decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(4), border: Border.all(color: border)),
+          child: Text(code, style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: text)),
+        ),
+        const SizedBox(width: 4),
+        Text(label, style: const TextStyle(fontSize: 11, color: Colors.blueGrey)),
+      ],
+    );
+  }
+}

@@ -2,7 +2,7 @@
 
 part of '../batch_control_center_screen.dart';
 
-extension BatchPaymentsTabPart on _BatchControlCenterScreenState {
+extension _BatchPaymentsTabPart on _BatchControlCenterScreenState {
   // ==========================================
   // CARD 4: PAYMENTS & FEE MANAGEMENT
   // ==========================================
@@ -997,7 +997,7 @@ extension BatchPaymentsTabPart on _BatchControlCenterScreenState {
                             updateState(() {
                               _feeRecords = (updatedFeeData as List).map((e) => Map<String, dynamic>.from(e as Map)).toList();
                             });
-                            Navigator.pop(ctx);
+                            if (ctx.mounted) Navigator.pop(ctx);
                             ScaffoldMessenger.of(context).showSnackBar(
                               SnackBar(content: Text('Subscription plan for ${student['full_name']} updated! 🎉')),
                             );

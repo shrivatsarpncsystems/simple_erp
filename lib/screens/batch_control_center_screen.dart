@@ -1,15 +1,21 @@
 // ignore_for_file: invalid_use_of_protected_member
 
+import 'dart:async';
+import 'dart:convert';
 import 'dart:math';
+import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:qr_flutter/qr_flutter.dart';
 import '../main.dart'; // Access global 'supabase' client
+import '../utils/file_download_helper.dart';
 
 part 'batch_control_center/batch_attendance_tab.dart';
 part 'batch_control_center/batch_roster_tab.dart';
 part 'batch_control_center/batch_config_attendance_tab.dart';
 part 'batch_control_center/batch_config_registration_tab.dart';
 part 'batch_control_center/batch_payments_tab.dart';
+part 'batch_control_center/batch_download_attendance_tab.dart';
 
 const List<String> kMonths = [
   'January', 'February', 'March', 'April', 'May', 'June',
@@ -173,13 +179,146 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
   Map<String, String>? _tempAttendanceStatusInternal;
   Map<String, String> get _tempAttendanceStatus => _tempAttendanceStatusInternal ??= {};
 
+  Set<String>? _qrVerifiedStudentIdsInternal;
+  Set<String> get _qrVerifiedStudentIds => _qrVerifiedStudentIdsInternal ??= {};
+  set _qrVerifiedStudentIds(Set<String> val) => _qrVerifiedStudentIdsInternal = val;
+
+  Set<String>? _onlineVerifiedStudentIdsInternal;
+  Set<String> get _onlineVerifiedStudentIds => _onlineVerifiedStudentIdsInternal ??= {};
+  set _onlineVerifiedStudentIds(Set<String> val) => _onlineVerifiedStudentIdsInternal = val;
+
+  Timer? _onlineAttendanceTimer;
+
+  bool _isOnlineAttendanceActive(Map<String, dynamic>? session) {
+    if (session == null) return false;
+    final config = _getSessionAttendanceConfig(session);
+    if (config['online_attendance_enabled'] != true) return false;
+    final expiresStr = config['online_attendance_expires_at']?.toString();
+    if (expiresStr == null) return false;
+    final exp = DateTime.tryParse(expiresStr);
+    if (exp == null) return false;
+    return DateTime.now().isBefore(exp);
+  }
+
+  Duration? _getOnlineAttendanceRemainingTime(Map<String, dynamic>? session) {
+    if (session == null) return null;
+    final config = _getSessionAttendanceConfig(session);
+    if (config['online_attendance_enabled'] != true) return null;
+    final expiresStr = config['online_attendance_expires_at']?.toString();
+    if (expiresStr == null) return null;
+    final exp = DateTime.tryParse(expiresStr);
+    if (exp == null) return null;
+    final diff = exp.difference(DateTime.now());
+    return diff.isNegative ? Duration.zero : diff;
+  }
+
   String? _attendanceFilterStatusInternal;
   String get _attendanceFilterStatus => _attendanceFilterStatusInternal ??= 'total';
   set _attendanceFilterStatus(String val) => _attendanceFilterStatusInternal = val;
 
   bool _isAttendanceSaving = false;
-  String _studentSearchQuery = '';
+  bool _showQrCodePanel = false;
+  String? _studentSearchQueryInternal;
+  String get _studentSearchQuery => _studentSearchQueryInternal ??= '';
+  set _studentSearchQuery(String val) => _studentSearchQueryInternal = val;
   final TextEditingController _studentSearchController = TextEditingController();
+
+  // Download Attendance & Date-wise Export State (backed by safe getters for hot reload resilience)
+  String? _downloadReportModeInternal;
+  String get _downloadReportMode => _downloadReportModeInternal ??= 'attendance';
+  set _downloadReportMode(String val) => _downloadReportModeInternal = val;
+
+  DateTime? _downloadStartDate;
+  DateTime? _downloadEndDate;
+  String? _downloadSearchQueryInternal;
+  String get _downloadSearchQuery => _downloadSearchQueryInternal ??= '';
+  set _downloadSearchQuery(String val) => _downloadSearchQueryInternal = val;
+
+  ScrollController? _downloadTableHorizontalScrollControllerInternal;
+  ScrollController get _downloadTableHorizontalScrollController =>
+      _downloadTableHorizontalScrollControllerInternal ??= ScrollController();
+
+  Set<String>? _downloadSelectedColumnsInternal;
+  Set<String> get _downloadSelectedColumns {
+    return _downloadSelectedColumnsInternal ??= {
+      'name',
+      'roll_number',
+      'phone',
+      'rank',
+      'joining_date',
+      'sessions',
+      'eligible',
+      'present',
+      'absent',
+      'attendance_pct',
+    };
+  }
+  set _downloadSelectedColumns(Set<String> val) => _downloadSelectedColumnsInternal = val;
+
+  DateTime get _effectiveDownloadStartDate {
+    if (_downloadStartDate != null) return _downloadStartDate!;
+    if (_sessions.isNotEmpty) {
+      final firstDateStr = _sessions.first['session_date']?.toString();
+      final parsed = firstDateStr != null ? DateTime.tryParse(firstDateStr) : null;
+      if (parsed != null) return DateTime(parsed.year, parsed.month, parsed.day);
+    }
+    final now = DateTime.now();
+    return DateTime(now.year, now.month, 1);
+  }
+
+  DateTime get _effectiveDownloadEndDate {
+    if (_downloadEndDate != null) return _downloadEndDate!;
+    if (_sessions.isNotEmpty) {
+      final lastDateStr = _sessions.last['session_date']?.toString();
+      final parsed = lastDateStr != null ? DateTime.tryParse(lastDateStr) : null;
+      if (parsed != null) return DateTime(parsed.year, parsed.month, parsed.day);
+    }
+    return DateTime.now();
+  }
+
+  /// Calculates student's joining date to guarantee that attendance before joining is marked NILL (not absent).
+  DateTime _getStudentJoiningDate(Map<String, dynamic> student) {
+    // 1. Explicit joining_date on student or inside custom_data
+    final explicit = student['joining_date'] ?? student['custom_data']?['joining_date'];
+    if (explicit != null) {
+      final parsed = DateTime.tryParse(explicit.toString());
+      if (parsed != null) return DateTime(parsed.year, parsed.month, parsed.day);
+    }
+
+    // 2. Earliest fee plan start date for this student
+    final sId = student['id']?.toString();
+    if (sId != null) {
+      final studentFees = _feeRecords.where((f) => f['student_id']?.toString() == sId).toList();
+      if (studentFees.isNotEmpty) {
+        studentFees.sort((a, b) {
+          final da = DateTime.tryParse(a['start_date']?.toString() ?? '') ?? DateTime(2099);
+          final db = DateTime.tryParse(b['start_date']?.toString() ?? '') ?? DateTime(2099);
+          return da.compareTo(db);
+        });
+        final feeStartStr = studentFees.first['start_date']?.toString();
+        if (feeStartStr != null) {
+          final parsedFeeDate = DateTime.tryParse(feeStartStr);
+          if (parsedFeeDate != null) return DateTime(parsedFeeDate.year, parsedFeeDate.month, parsedFeeDate.day);
+        }
+      }
+    }
+
+    // 3. Created_at timestamp
+    final createdAtStr = student['created_at']?.toString();
+    if (createdAtStr != null) {
+      final parsedCreated = DateTime.tryParse(createdAtStr);
+      if (parsedCreated != null) return DateTime(parsedCreated.year, parsedCreated.month, parsedCreated.day);
+    }
+
+    // 4. Batch term start date
+    final batchStartStr = widget.batch['term_start_date']?.toString() ?? widget.batch['start_date']?.toString();
+    if (batchStartStr != null) {
+      final parsedBatchStart = DateTime.tryParse(batchStartStr);
+      if (parsedBatchStart != null) return DateTime(parsedBatchStart.year, parsedBatchStart.month, parsedBatchStart.day);
+    }
+
+    return DateTime(2000, 1, 1);
+  }
 
   /// Safely triggers a state update from extension tabs without triggering
   /// [invalid_use_of_protected_member] analyzer warnings.
@@ -191,7 +330,9 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
 
   @override
   void dispose() {
+    _onlineAttendanceTimer?.cancel();
     _studentSearchController.dispose();
+    _downloadTableHorizontalScrollControllerInternal?.dispose();
     super.dispose();
   }
 
@@ -314,6 +455,24 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
     super.initState();
     _initConfigs();
     _fetchBatchData();
+
+    // 1-second timer to update countdown for live online attendance windows
+    _onlineAttendanceTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (mounted && _selectedSession != null) {
+        final config = _getSessionAttendanceConfig(_selectedSession);
+        final expiresStr = config['online_attendance_expires_at']?.toString();
+        if (expiresStr != null) {
+          final exp = DateTime.tryParse(expiresStr);
+          if (exp != null) {
+            final diff = exp.difference(DateTime.now()).inSeconds;
+            // Update UI while counting down and for 1 second after expiration
+            if (diff >= -1 && diff <= 7200) {
+              setState(() {});
+            }
+          }
+        }
+      }
+    });
   }
 
   // Get effective attendance configuration for a session (falls back to batch config)
@@ -589,14 +748,25 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
           .eq('session_id', latestSession['id']);
 
       final map = <String, String>{};
+      final qrSet = <String>{};
+      final onlineSet = <String>{};
       for (final r in records as List) {
         final stId = r['student_id']?.toString();
         final status = r['status']?.toString() ?? 'absent';
-        if (stId != null) map[stId] = status;
+        if (stId != null) {
+          map[stId] = status;
+          if (r['verification_mode'] == 'qr_scan') {
+            qrSet.add(stId);
+          } else if (r['verification_mode'] == 'online_meet') {
+            onlineSet.add(stId);
+          }
+        }
       }
 
       if (mounted) {
         setState(() {
+          _qrVerifiedStudentIds = qrSet;
+          _onlineVerifiedStudentIds = onlineSet;
           // Initialize any student not in records as absent
           for (final s in _students) {
             final sId = s['id'].toString();
@@ -803,6 +973,13 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
 
     try {
       final rows = _tempAttendanceStatus.entries.map((entry) {
+        final isQr = _qrVerifiedStudentIds.contains(entry.key);
+        final isOnline = _onlineVerifiedStudentIds.contains(entry.key);
+        final mode = isQr
+            ? 'qr_scan'
+            : isOnline
+                ? 'online_meet'
+                : (sessionConfig['attendance_mode'] ?? 'physical');
         return {
           'session_id': sessionId,
           'batch_id': batchId,
@@ -810,7 +987,7 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
           'student_id': entry.key,
           'session_date': dateStr,
           'status': entry.value,
-          'verification_mode': sessionConfig['attendance_mode'] ?? 'physical',
+          'verification_mode': mode,
           'marked_at': DateTime.now().toIso8601String(),
         };
       }).toList();
@@ -1695,18 +1872,23 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
     return Container(
       color: Colors.white,
       padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-      child: Row(
-        children: [
-          _buildNavPill(0, 'Take Attendance', Icons.checklist_rounded),
-          const SizedBox(width: 10),
-          _buildNavPill(1, 'Students & Teachers', Icons.group_add_rounded),
-          const SizedBox(width: 10),
-          _buildNavPill(2, 'Configure Attendance', Icons.settings_rounded),
-          const SizedBox(width: 10),
-          _buildNavPill(3, 'Config Register', Icons.app_registration_rounded),
-          const SizedBox(width: 10),
-          _buildNavPill(4, 'Payments', Icons.payments_rounded),
-        ],
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(
+          children: [
+            _buildNavPill(0, 'Take Attendance', Icons.checklist_rounded),
+            const SizedBox(width: 10),
+            _buildNavPill(1, 'Students & Teachers', Icons.group_add_rounded),
+            const SizedBox(width: 10),
+            _buildNavPill(2, 'Configure Attendance', Icons.settings_rounded),
+            const SizedBox(width: 10),
+            _buildNavPill(3, 'Config Register', Icons.app_registration_rounded),
+            const SizedBox(width: 10),
+            _buildNavPill(4, 'Payments', Icons.payments_rounded),
+            const SizedBox(width: 10),
+            _buildNavPill(5, 'Download & Reports', Icons.file_download_rounded),
+          ],
+        ),
       ),
     );
   }
@@ -1753,6 +1935,8 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
         return _buildConfigureRegistrationCard();
       case 4:
         return _buildPaymentsCard();
+      case 5:
+        return _buildDownloadAttendanceCard();
       default:
         return const SizedBox.shrink();
     }
