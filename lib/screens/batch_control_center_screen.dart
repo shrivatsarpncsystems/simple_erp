@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import '../main.dart'; // Access global 'supabase' client
 import '../utils/file_download_helper.dart';
+import 'batch_assessment_screen.dart';
 
 part 'batch_control_center/batch_attendance_tab.dart';
 part 'batch_control_center/batch_roster_tab.dart';
@@ -1865,6 +1866,33 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
                 ],
               ),
               const Spacer(),
+              // 📊 Assessment Elevated Action Button
+              ElevatedButton.icon(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFF1E40AF),
+                  foregroundColor: Colors.white,
+                  elevation: 0,
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                ),
+                icon: const Icon(Icons.assessment_rounded, size: 16),
+                label: const Text(
+                  'Assessment',
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                ),
+                onPressed: () {
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (context) => BatchAssessmentScreen(
+                        organization: widget.organization,
+                        batch: widget.batch,
+                      ),
+                    ),
+                  );
+                },
+              ),
+              const SizedBox(width: 12),
               // Remaining Months & Days Pill
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
