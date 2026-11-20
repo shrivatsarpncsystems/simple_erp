@@ -1208,15 +1208,13 @@ extension _BatchAttendanceTabPart on _BatchControlCenterScreenState {
                         ],
                       ),
                       const SizedBox(height: 6),
-                      ClipRRect(
+                      LinearProgressIndicator(
+                        value: totalCount > 0 ? (presentCount / totalCount).clamp(0.0, 1.0) : 0.0,
+                        minHeight: 6,
                         borderRadius: BorderRadius.circular(4),
-                        child: LinearProgressIndicator(
-                          value: totalCount > 0 ? (presentCount / totalCount).clamp(0.0, 1.0) : 0.0,
-                          minHeight: 6,
-                          backgroundColor: Colors.grey.shade100,
-                          valueColor: AlwaysStoppedAnimation<Color>(
-                            presentCount == totalCount && totalCount > 0 ? Colors.green : const Color(0xFF1E40AF),
-                          ),
+                        backgroundColor: Colors.grey.shade100,
+                        valueColor: AlwaysStoppedAnimation<Color>(
+                          presentCount == totalCount && totalCount > 0 ? Colors.green : const Color(0xFF1E40AF),
                         ),
                       ),
                     ],

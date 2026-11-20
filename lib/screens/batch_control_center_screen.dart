@@ -7,6 +7,10 @@ import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:qr_flutter/qr_flutter.dart';
+import 'package:excel/excel.dart' as xl;
+import 'package:pdf/pdf.dart' as p;
+import 'package:pdf/widgets.dart' as pw;
+import 'package:printing/printing.dart';
 import '../main.dart'; // Access global 'supabase' client
 import '../utils/file_download_helper.dart';
 import 'batch_assessment_screen.dart';
@@ -44,6 +48,45 @@ const List<Map<String, String>> kCountryDialCodes = [
   {'country': 'Saudi Arabia', 'code': '+966', 'flag': '🇸🇦'},
   {'country': 'Qatar', 'code': '+974', 'flag': '🇶🇦'},
   {'country': 'South Africa', 'code': '+27', 'flag': '🇿🇦'},
+];
+
+const List<Map<String, String>> kWorldCurrencies = [
+  {'code': 'INR', 'symbol': '₹', 'name': 'Indian Rupee', 'country': 'India'},
+  {'code': 'USD', 'symbol': '\$', 'name': 'US Dollar', 'country': 'United States'},
+  {'code': 'EUR', 'symbol': '€', 'name': 'Euro', 'country': 'European Union'},
+  {'code': 'GBP', 'symbol': '£', 'name': 'British Pound', 'country': 'United Kingdom'},
+  {'code': 'AED', 'symbol': 'AED', 'name': 'UAE Dirham', 'country': 'United Arab Emirates'},
+  {'code': 'CAD', 'symbol': 'CA\$', 'name': 'Canadian Dollar', 'country': 'Canada'},
+  {'code': 'AUD', 'symbol': 'A\$', 'name': 'Australian Dollar', 'country': 'Australia'},
+  {'code': 'SGD', 'symbol': 'S\$', 'name': 'Singapore Dollar', 'country': 'Singapore'},
+  {'code': 'JPY', 'symbol': '¥', 'name': 'Japanese Yen', 'country': 'Japan'},
+  {'code': 'SAR', 'symbol': 'SAR', 'name': 'Saudi Riyal', 'country': 'Saudi Arabia'},
+  {'code': 'QAR', 'symbol': 'QAR', 'name': 'Qatari Riyal', 'country': 'Qatar'},
+  {'code': 'KWD', 'symbol': 'KWD', 'name': 'Kuwaiti Dinar', 'country': 'Kuwait'},
+  {'code': 'BHD', 'symbol': 'BHD', 'name': 'Bahraini Dinar', 'country': 'Bahrain'},
+  {'code': 'OMR', 'symbol': 'OMR', 'name': 'Omani Rial', 'country': 'Oman'},
+  {'code': 'MYR', 'symbol': 'RM', 'name': 'Malaysian Ringgit', 'country': 'Malaysia'},
+  {'code': 'NZD', 'symbol': 'NZ\$', 'name': 'New Zealand Dollar', 'country': 'New Zealand'},
+  {'code': 'CHF', 'symbol': 'CHF', 'name': 'Swiss Franc', 'country': 'Switzerland'},
+  {'code': 'ZAR', 'symbol': 'R', 'name': 'South African Rand', 'country': 'South Africa'},
+  {'code': 'CNY', 'symbol': '¥', 'name': 'Chinese Yuan', 'country': 'China'},
+  {'code': 'HKD', 'symbol': 'HK\$', 'name': 'Hong Kong Dollar', 'country': 'Hong Kong'},
+  {'code': 'KRW', 'symbol': '₩', 'name': 'South Korean Won', 'country': 'South Korea'},
+  {'code': 'THB', 'symbol': '฿', 'name': 'Thai Baht', 'country': 'Thailand'},
+  {'code': 'IDR', 'symbol': 'Rp', 'name': 'Indonesian Rupiah', 'country': 'Indonesia'},
+  {'code': 'PHP', 'symbol': '₱', 'name': 'Philippine Peso', 'country': 'Philippines'},
+  {'code': 'VND', 'symbol': '₫', 'name': 'Vietnamese Dong', 'country': 'Vietnam'},
+  {'code': 'BRL', 'symbol': 'R\$', 'name': 'Brazilian Real', 'country': 'Brazil'},
+  {'code': 'MXN', 'symbol': 'Mex\$', 'name': 'Mexican Peso', 'country': 'Mexico'},
+  {'code': 'TRY', 'symbol': '₺', 'name': 'Turkish Lira', 'country': 'Turkey'},
+  {'code': 'RUB', 'symbol': '₽', 'name': 'Russian Ruble', 'country': 'Russia'},
+  {'code': 'NGN', 'symbol': '₦', 'name': 'Nigerian Naira', 'country': 'Nigeria'},
+  {'code': 'KES', 'symbol': 'KSh', 'name': 'Kenyan Shilling', 'country': 'Kenya'},
+  {'code': 'EGP', 'symbol': 'E£', 'name': 'Egyptian Pound', 'country': 'Egypt'},
+  {'code': 'PKR', 'symbol': 'PKR', 'name': 'Pakistani Rupee', 'country': 'Pakistan'},
+  {'code': 'BDT', 'symbol': '৳', 'name': 'Bangladeshi Taka', 'country': 'Bangladesh'},
+  {'code': 'LKR', 'symbol': 'Rs', 'name': 'Sri Lankan Rupee', 'country': 'Sri Lanka'},
+  {'code': 'NPR', 'symbol': 'Rs', 'name': 'Nepalese Rupee', 'country': 'Nepal'},
 ];
 
 String _formatDate(DateTime? dt) {
@@ -155,6 +198,421 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
     _feeConfigInternal = val;
   }
 
+  // ==========================================
+  // BATCH CURRENCY GETTERS & PICKER
+  // ==========================================
+  String get _batchCurrencySymbol {
+    final sym = _feeConfig['currency_symbol']?.toString().trim();
+    if (sym != null && sym.isNotEmpty) return sym;
+    final orgSym = widget.organization['currency']?.toString().trim();
+    if (orgSym != null && orgSym.isNotEmpty) return orgSym;
+    return '₹';
+  }
+
+  String get _batchCurrencyCode {
+    final code = _feeConfig['currency_code']?.toString().trim();
+    if (code != null && code.isNotEmpty) return code.toUpperCase();
+    final sym = _batchCurrencySymbol;
+    for (final c in kWorldCurrencies) {
+      if (c['symbol'] == sym) return c['code']!;
+    }
+    return 'INR';
+  }
+
+  String get _batchCurrencyName {
+    final code = _batchCurrencyCode;
+    for (final c in kWorldCurrencies) {
+      if (c['code'] == code) return c['name'] ?? code;
+    }
+    return code;
+  }
+
+  Future<void> _showCurrencyPickerDialog() async {
+    final searchCtrl = TextEditingController();
+    String currentCode = _batchCurrencyCode;
+    String currentSymbol = _batchCurrencySymbol;
+    String currentName = _batchCurrencyName;
+    bool alsoSetOrgDefault = true;
+
+    // Custom fields if user chooses Custom
+    final customCodeCtrl = TextEditingController();
+    final customSymbolCtrl = TextEditingController();
+    final customNameCtrl = TextEditingController();
+    bool isCustomSelected = false;
+
+    await showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlgState) {
+          final query = searchCtrl.text.trim().toLowerCase();
+          final filtered = kWorldCurrencies.where((c) {
+            if (query.isEmpty) return true;
+            final code = (c['code'] ?? '').toLowerCase();
+            final name = (c['name'] ?? '').toLowerCase();
+            final country = (c['country'] ?? '').toLowerCase();
+            final sym = (c['symbol'] ?? '').toLowerCase();
+            return code.contains(query) || name.contains(query) || country.contains(query) || sym.contains(query);
+          }).toList();
+
+          return AlertDialog(
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            titlePadding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
+            contentPadding: const EdgeInsets.fromLTRB(20, 12, 20, 16),
+            title: Row(
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                    color: Colors.blue.shade50,
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: const Icon(Icons.currency_exchange_rounded, color: Color(0xFF1E40AF), size: 24),
+                ),
+                const SizedBox(width: 12),
+                const Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('Select Batch Currency', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
+                      SizedBox(height: 2),
+                      Text('Used across fees, registers, and PDF/Excel exports', style: TextStyle(fontSize: 12, color: Colors.grey)),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            content: SizedBox(
+              width: 520,
+              height: 520,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  // Currently active badge
+                  Container(
+                    margin: const EdgeInsets.only(top: 8, bottom: 12),
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFEFF6FF),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: const Color(0xFFBFDBFE)),
+                    ),
+                    child: Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.all(8),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFDBEAFE),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: const Icon(Icons.currency_exchange_rounded, color: Color(0xFF1E40AF), size: 20),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Selected: $currentSymbol $currentCode',
+                                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: Color(0xFF1E3A8A)),
+                              ),
+                              Text(
+                                currentName,
+                                style: TextStyle(fontSize: 12, color: Colors.blue.shade800),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+
+                  // Search bar
+                  TextField(
+                    controller: searchCtrl,
+                    decoration: InputDecoration(
+                      hintText: 'Search by country, code (USD, INR), symbol (₹, \$), name...',
+                      prefixIcon: const Icon(Icons.search_rounded, size: 20),
+                      suffixIcon: searchCtrl.text.isNotEmpty
+                          ? IconButton(
+                              icon: const Icon(Icons.clear, size: 18),
+                              onPressed: () {
+                                searchCtrl.clear();
+                                setDlgState(() {});
+                              },
+                            )
+                          : null,
+                      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                      isDense: true,
+                    ),
+                    onChanged: (_) => setDlgState(() {}),
+                  ),
+                  const SizedBox(height: 10),
+
+                  // Currencies List
+                  Expanded(
+                    child: Container(
+                      decoration: BoxDecoration(
+                        border: Border.all(color: Colors.grey.shade300),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: ListView.separated(
+                        itemCount: filtered.length + 1, // +1 for Custom Option
+                        separatorBuilder: (c, i) => const Divider(height: 1),
+                        itemBuilder: (ctx, idx) {
+                          if (idx == filtered.length) {
+                            // Custom Currency Option
+                            return ListTile(
+                              dense: true,
+                              leading: const Icon(Icons.edit_note_rounded, color: Color(0xFF1E40AF), size: 24),
+                              title: const Text('Custom Currency / Token', style: TextStyle(fontWeight: FontWeight.bold)),
+                              subtitle: const Text('Enter any custom currency code and symbol', style: TextStyle(fontSize: 11)),
+                              trailing: isCustomSelected
+                                  ? const Icon(Icons.check_circle_rounded, color: Color(0xFF1E40AF), size: 20)
+                                  : null,
+                              selected: isCustomSelected,
+                              selectedTileColor: Colors.blue.shade50,
+                              onTap: () {
+                                setDlgState(() {
+                                  isCustomSelected = true;
+                                  if (customCodeCtrl.text.isEmpty) customCodeCtrl.text = currentCode;
+                                  if (customSymbolCtrl.text.isEmpty) customSymbolCtrl.text = currentSymbol;
+                                });
+                              },
+                            );
+                          }
+
+                          final item = filtered[idx];
+                          final code = item['code'] ?? '';
+                          final sym = item['symbol'] ?? '';
+                          final name = item['name'] ?? '';
+                          final country = item['country'] ?? '';
+                          final isSelected = !isCustomSelected && currentCode == code;
+
+                          return ListTile(
+                            dense: true,
+                            contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
+                            leading: Container(
+                              width: 36,
+                              height: 36,
+                              alignment: Alignment.center,
+                              decoration: BoxDecoration(
+                                color: isSelected ? const Color(0xFF1E40AF) : const Color(0xFFF1F5F9),
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              child: Text(
+                                sym,
+                                style: TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 13,
+                                  color: isSelected ? Colors.white : const Color(0xFF1E40AF),
+                                ),
+                              ),
+                            ),
+                            title: Row(
+                              children: [
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                  decoration: BoxDecoration(
+                                    color: isSelected ? const Color(0xFF1E40AF) : Colors.grey.shade200,
+                                    borderRadius: BorderRadius.circular(4),
+                                  ),
+                                  child: Text(
+                                    code,
+                                    style: TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                      fontSize: 11,
+                                      color: isSelected ? Colors.white : Colors.blueGrey.shade800,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    '$name ($country)',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
+                                    ),
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            trailing: isSelected
+                                ? const Icon(Icons.check_circle_rounded, color: Color(0xFF1E40AF), size: 20)
+                                : null,
+                            selected: isSelected,
+                            selectedTileColor: Colors.blue.shade50,
+                            onTap: () {
+                              setDlgState(() {
+                                isCustomSelected = false;
+                                currentCode = code;
+                                currentSymbol = sym;
+                                currentName = name;
+                              });
+                            },
+                          );
+                        },
+                      ),
+                    ),
+                  ),
+
+                  // If custom currency is active, show inputs
+                  if (isCustomSelected) ...[
+                    const SizedBox(height: 10),
+                    Container(
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: Colors.amber.shade50,
+                        border: Border.all(color: Colors.amber.shade300),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            flex: 2,
+                            child: TextField(
+                              controller: customCodeCtrl,
+                              decoration: const InputDecoration(
+                                labelText: 'Code (e.g. USD)',
+                                isDense: true,
+                                border: OutlineInputBorder(),
+                              ),
+                              textCapitalization: TextCapitalization.characters,
+                              onChanged: (v) {
+                                currentCode = v.trim().toUpperCase();
+                                setDlgState(() {});
+                              },
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            flex: 2,
+                            child: TextField(
+                              controller: customSymbolCtrl,
+                              decoration: const InputDecoration(
+                                labelText: 'Symbol (e.g. \$)',
+                                isDense: true,
+                                border: OutlineInputBorder(),
+                              ),
+                              onChanged: (v) {
+                                currentSymbol = v.trim();
+                                setDlgState(() {});
+                              },
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            flex: 3,
+                            child: TextField(
+                              controller: customNameCtrl,
+                              decoration: const InputDecoration(
+                                labelText: 'Name (optional)',
+                                isDense: true,
+                                border: OutlineInputBorder(),
+                              ),
+                              onChanged: (v) {
+                                currentName = v.trim().isEmpty ? currentCode : v.trim();
+                                setDlgState(() {});
+                              },
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+
+                  const SizedBox(height: 8),
+
+                  // Option to also set as org default
+                  CheckboxListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    controlAffinity: ListTileControlAffinity.leading,
+                    value: alsoSetOrgDefault,
+                    title: Text(
+                      'Also set "$currentSymbol" as default currency for ${widget.organization['name'] ?? "Organization"}',
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                    onChanged: (val) {
+                      setDlgState(() {
+                        alsoSetOrgDefault = val ?? true;
+                      });
+                    },
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Cancel'),
+              ),
+              ElevatedButton.icon(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFF1E40AF),
+                  foregroundColor: Colors.white,
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                ),
+                icon: const Icon(Icons.check_rounded, size: 18),
+                label: const Text('Save & Apply Currency', style: TextStyle(fontWeight: FontWeight.bold)),
+                onPressed: () async {
+                  if (isCustomSelected) {
+                    if (customCodeCtrl.text.trim().isNotEmpty) currentCode = customCodeCtrl.text.trim().toUpperCase();
+                    if (customSymbolCtrl.text.trim().isNotEmpty) currentSymbol = customSymbolCtrl.text.trim();
+                    if (customNameCtrl.text.trim().isNotEmpty) currentName = customNameCtrl.text.trim();
+                  }
+
+                  Navigator.pop(ctx);
+
+                  try {
+                    final newConfig = Map<String, dynamic>.from(_feeConfig);
+                    newConfig['currency_code'] = currentCode;
+                    newConfig['currency_symbol'] = currentSymbol;
+                    newConfig['currency_name'] = currentName;
+                    _feeConfig = newConfig;
+                    widget.batch['fee_config'] = newConfig;
+
+                    await supabase.from('batches').update({'fee_config': newConfig}).eq('id', widget.batch['id']);
+
+                    if (alsoSetOrgDefault && widget.organization['id'] != null) {
+                      await supabase.from('organizations').update({
+                        'currency': currentSymbol,
+                        'currency_code': currentCode,
+                      }).eq('id', widget.organization['id']);
+                      widget.organization['currency'] = currentSymbol;
+                      widget.organization['currency_code'] = currentCode;
+                    }
+
+                    _invalidateOptimizationCaches();
+                    if (mounted) {
+                      setState(() {});
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text('Currency updated to $currentSymbol $currentCode ($currentName)!'),
+                          backgroundColor: const Color(0xFF15803D),
+                        ),
+                      );
+                    }
+                  } catch (e) {
+                    if (mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(content: Text('Failed to update currency: $e'), backgroundColor: Colors.red),
+                      );
+                    }
+                  }
+                },
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
   // Payments & Fee Management State (backed by safe getters for hot reload resilience)
   List<Map<String, dynamic>>? _feeRecordsInternal;
   List<Map<String, dynamic>> get _feeRecords => _feeRecordsInternal ??= [];
@@ -210,21 +668,8 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
   // Global in-memory cache across batch screens for instant 0ms loads
   static final Map<String, Map<String, dynamic>> _globalBatchDataCache = {};
 
-  // Tab widget caches for instant 0ms tab switching
-  Widget? _cachedAttendanceCard;
-  Widget? _cachedRosterCard;
-  Widget? _cachedConfigAttendanceCard;
-  Widget? _cachedConfigRegistrationCard;
-  Widget? _cachedPaymentsCard;
-  Widget? _cachedDownloadAttendanceCard;
-
   void _invalidateTabCaches() {
-    _cachedAttendanceCard = null;
-    _cachedRosterCard = null;
-    _cachedConfigAttendanceCard = null;
-    _cachedConfigRegistrationCard = null;
-    _cachedPaymentsCard = null;
-    _cachedDownloadAttendanceCard = null;
+    // Dynamic tab rendering ensures fresh UI on every tab change
   }
 
   void _invalidateOptimizationCaches() {
@@ -232,6 +677,12 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
     _studentJoiningDateCache = null;
     _studentLatestFeePlanCache = null;
     _invalidateTabCaches();
+  }
+
+  @override
+  void reassemble() {
+    super.reassemble();
+    _invalidateOptimizationCaches();
   }
 
   // Active Session & Attendance State
@@ -294,10 +745,6 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
   String get _downloadSearchQuery => _downloadSearchQueryInternal ??= '';
   set _downloadSearchQuery(String val) => _downloadSearchQueryInternal = val;
 
-  ScrollController? _downloadTableHorizontalScrollControllerInternal;
-  ScrollController get _downloadTableHorizontalScrollController =>
-      _downloadTableHorizontalScrollControllerInternal ??= ScrollController();
-
   Set<String>? _downloadSelectedColumnsInternal;
   Set<String> get _downloadSelectedColumns {
     return _downloadSelectedColumnsInternal ??= {
@@ -314,6 +761,15 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
     };
   }
   set _downloadSelectedColumns(Set<String> val) => _downloadSelectedColumnsInternal = val;
+
+  int? _downloadSessionColumnsLimitInternal;
+  int get _downloadSessionColumnsLimit => _downloadSessionColumnsLimitInternal ??= 30;
+  set _downloadSessionColumnsLimit(int val) => _downloadSessionColumnsLimitInternal = val;
+
+  final Map<int, ScrollController> _downloadChunkHorizontalControllers = {};
+  // ignore: unused_element
+  ScrollController get _downloadTableHorizontalScrollController =>
+      _downloadChunkHorizontalControllers.putIfAbsent(0, () => ScrollController());
 
   DateTime get _effectiveDownloadStartDate {
     if (_downloadStartDate != null) return _downloadStartDate!;
@@ -417,7 +873,10 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
   void dispose() {
     _onlineAttendanceTimer?.cancel();
     _studentSearchController.dispose();
-    _downloadTableHorizontalScrollControllerInternal?.dispose();
+    for (final c in _downloadChunkHorizontalControllers.values) {
+      c.dispose();
+    }
+    _downloadChunkHorizontalControllers.clear();
     super.dispose();
   }
 
@@ -1940,14 +2399,12 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
           Row(
             children: [
               Expanded(
-                child: ClipRRect(
+                child: LinearProgressIndicator(
+                  value: termProgressRatio,
+                  minHeight: 6,
                   borderRadius: BorderRadius.circular(4),
-                  child: LinearProgressIndicator(
-                    value: termProgressRatio,
-                    minHeight: 6,
-                    backgroundColor: Colors.grey.shade100,
-                    valueColor: const AlwaysStoppedAnimation<Color>(Color(0xFF1E40AF)),
-                  ),
+                  backgroundColor: Colors.grey.shade100,
+                  valueColor: const AlwaysStoppedAnimation<Color>(Color(0xFF1E40AF)),
                 ),
               ),
               const SizedBox(width: 12),
@@ -1959,41 +2416,59 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
           ),
           const SizedBox(height: 8),
           // Analytics Summary Metrics Row
-          Wrap(
-            spacing: 8,
-            runSpacing: 6,
-            children: [
-              _buildTermMetricPill(
-                icon: Icons.class_outlined,
-                label: 'Conducted Sessions',
-                value: '${_sessions.length} Classes',
-                color: const Color(0xFF1E40AF),
-              ),
-              _buildTermMetricPill(
-                icon: Icons.analytics_outlined,
-                label: 'Batch Avg Attendance',
-                value: batchStats['avgPercentText'].toString(),
-                color: batchAvgPct >= _attendanceHealthThreshold ? Colors.green.shade800 : Colors.red.shade800,
-                bgColor: batchAvgPct >= _attendanceHealthThreshold ? Colors.green.shade50 : Colors.red.shade50,
-              ),
-              _buildTermMetricPill(
-                icon: Icons.verified_user_outlined,
-                label: 'Attendance Health (≥$_attendanceHealthThreshold%)',
-                value: '${batchStats['eligibleCount']}/${_students.length} Eligible',
-                color: Colors.teal.shade800,
-                bgColor: Colors.teal.shade50,
-                onTap: _showEditAttendanceHealthDialog,
-                tooltip: 'Click to edit Attendance Health benchmark (currently $_attendanceHealthThreshold%)',
-                isEditable: true,
-              ),
-              _buildTermMetricPill(
-                icon: Icons.people_outline_rounded,
-                label: 'Enrolled Capacity',
-                value: '${_students.length}/$_batchCapacity',
-                color: _students.length > _batchCapacity ? Colors.red.shade800 : Colors.indigo.shade800,
-                bgColor: _students.length > _batchCapacity ? Colors.red.shade50 : Colors.indigo.shade50,
-              ),
-            ],
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                _buildTermMetricPill(
+                  icon: Icons.class_outlined,
+                  label: 'Conducted',
+                  value: '${_sessions.length} Classes',
+                  color: const Color(0xFF1E40AF),
+                ),
+                const SizedBox(width: 8),
+                _buildTermMetricPill(
+                  icon: Icons.analytics_outlined,
+                  label: 'Avg Attendance',
+                  value: batchStats['avgPercentText'].toString(),
+                  color: batchAvgPct >= _attendanceHealthThreshold ? Colors.green.shade800 : Colors.red.shade800,
+                  bgColor: batchAvgPct >= _attendanceHealthThreshold ? Colors.green.shade50 : Colors.red.shade50,
+                ),
+                const SizedBox(width: 8),
+                _buildTermMetricPill(
+                  icon: Icons.verified_user_outlined,
+                  label: 'Health (≥$_attendanceHealthThreshold%)',
+                  value: '${batchStats['eligibleCount']}/${_students.length} Eligible',
+                  color: Colors.teal.shade800,
+                  bgColor: Colors.teal.shade50,
+                  onTap: _showEditAttendanceHealthDialog,
+                  tooltip: 'Click to edit Attendance Health benchmark (currently $_attendanceHealthThreshold%)',
+                  isEditable: true,
+                ),
+                const SizedBox(width: 8),
+                _buildTermMetricPill(
+                  icon: Icons.people_outline_rounded,
+                  label: 'Enrolled Capacity',
+                  value: '${_students.length}/$_batchCapacity',
+                  color: _students.length > _batchCapacity ? Colors.red.shade800 : Colors.indigo.shade800,
+                  bgColor: _students.length > _batchCapacity ? Colors.red.shade50 : Colors.indigo.shade50,
+                  onTap: _showEditCapacityDialog,
+                  tooltip: 'Click to edit batch capacity (currently $_batchCapacity)',
+                  isEditable: true,
+                ),
+                const SizedBox(width: 8),
+                _buildTermMetricPill(
+                  icon: Icons.currency_exchange_rounded,
+                  label: 'Currency',
+                  value: '$_batchCurrencySymbol $_batchCurrencyCode',
+                  color: const Color(0xFF0F766E),
+                  bgColor: const Color(0xFFCCFBF1),
+                  onTap: _showCurrencyPickerDialog,
+                  tooltip: 'Click to configure app & batch currency',
+                  isEditable: true,
+                ),
+              ],
+            ),
           ),
         ],
       ),
@@ -2322,37 +2797,37 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
         return SingleChildScrollView(
           key: const PageStorageKey('tab_attendance'),
           padding: const EdgeInsets.all(20.0),
-          child: _cachedAttendanceCard ??= _buildAttendanceCard(),
+          child: _buildAttendanceCard(),
         );
       case 1:
         return SingleChildScrollView(
           key: const PageStorageKey('tab_roster'),
           padding: const EdgeInsets.all(20.0),
-          child: _cachedRosterCard ??= _buildStudentsAndTeachersCard(),
+          child: _buildStudentsAndTeachersCard(),
         );
       case 2:
         return SingleChildScrollView(
           key: const PageStorageKey('tab_config_att'),
           padding: const EdgeInsets.all(20.0),
-          child: _cachedConfigAttendanceCard ??= _buildConfigureAttendanceCard(),
+          child: _buildConfigureAttendanceCard(),
         );
       case 3:
         return SingleChildScrollView(
           key: const PageStorageKey('tab_config_reg'),
           padding: const EdgeInsets.all(20.0),
-          child: _cachedConfigRegistrationCard ??= _buildConfigureRegistrationCard(),
+          child: _buildConfigureRegistrationCard(),
         );
       case 4:
         return SingleChildScrollView(
           key: const PageStorageKey('tab_payments'),
           padding: const EdgeInsets.all(20.0),
-          child: _cachedPaymentsCard ??= _buildPaymentsCard(),
+          child: _buildPaymentsCard(),
         );
       case 5:
         return SingleChildScrollView(
           key: const PageStorageKey('tab_download'),
           padding: const EdgeInsets.all(20.0),
-          child: _cachedDownloadAttendanceCard ??= _buildDownloadAttendanceCard(),
+          child: _buildDownloadAttendanceCard(),
         );
       default:
         return const SizedBox.shrink();

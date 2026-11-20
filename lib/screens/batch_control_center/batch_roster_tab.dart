@@ -411,16 +411,14 @@ extension _BatchRosterTabPart on _BatchControlCenterScreenState {
                   ],
                 ),
                 const SizedBox(height: 10),
-                ClipRRect(
+                LinearProgressIndicator(
+                  value: _batchCapacity > 0 ? min(1.0, _students.length / _batchCapacity) : 1.0,
+                  backgroundColor: Colors.grey.shade200,
                   borderRadius: BorderRadius.circular(4),
-                  child: LinearProgressIndicator(
-                    value: _batchCapacity > 0 ? min(1.0, _students.length / _batchCapacity) : 1.0,
-                    backgroundColor: Colors.grey.shade200,
-                    valueColor: AlwaysStoppedAnimation<Color>(
-                      isExceeded ? const Color(0xFFDC2626) : const Color(0xFF2563EB),
-                    ),
-                    minHeight: 6,
+                  valueColor: AlwaysStoppedAnimation<Color>(
+                    isExceeded ? const Color(0xFFDC2626) : const Color(0xFF2563EB),
                   ),
+                  minHeight: 6,
                 ),
               ],
             ),
@@ -699,7 +697,7 @@ extension _BatchRosterTabPart on _BatchControlCenterScreenState {
 
     final batchPlans = _getBatchPlans();
     final batchEnd = _getBatchEndDate();
-    final currencySymbol = (widget.organization['currency'] ?? '₹').toString();
+    final currencySymbol = _batchCurrencySymbol;
 
     // Default plan from batch config if any, or first plan
     final defaultPlan = batchPlans.firstWhere(

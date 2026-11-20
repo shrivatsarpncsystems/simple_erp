@@ -160,7 +160,7 @@ extension _BatchPaymentsTabPart on _BatchControlCenterScreenState {
             Icon(Icons.hourglass_bottom_rounded, size: 12, color: Colors.amber.shade800),
             const SizedBox(width: 4),
             Text(
-              'PENDING 🟡 (₹$due ${promisedFmt.isNotEmpty ? "• $promisedFmt" : ""})',
+              'PENDING 🟡 ($_batchCurrencySymbol$due ${promisedFmt.isNotEmpty ? "• $promisedFmt" : ""})',
               style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.amber.shade900),
             ),
           ],
@@ -181,7 +181,7 @@ extension _BatchPaymentsTabPart on _BatchControlCenterScreenState {
             Icon(Icons.cancel_outlined, size: 12, color: Colors.red.shade700),
             const SizedBox(width: 4),
             Text(
-              'UNPAID 🔴 (₹$total)',
+              'UNPAID 🔴 ($_batchCurrencySymbol$total)',
               style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.red.shade800),
             ),
           ],
@@ -196,7 +196,7 @@ extension _BatchPaymentsTabPart on _BatchControlCenterScreenState {
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setPlanDlgState) {
           final plans = _getBatchPlans();
-          final currencySymbol = (widget.organization['currency'] ?? '₹').toString();
+          final currencySymbol = _batchCurrencySymbol;
 
           return AlertDialog(
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
@@ -382,8 +382,8 @@ extension _BatchPaymentsTabPart on _BatchControlCenterScreenState {
                     controller: amountCtrl,
                     keyboardType: TextInputType.number,
                     decoration: InputDecoration(
-                      labelText: 'Plan Price / Fee (₹)',
-                      prefixText: '₹ ',
+                      labelText: 'Plan Price / Fee ($_batchCurrencySymbol)',
+                      prefixText: '$_batchCurrencySymbol ',
                       border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
                     ),
                   ),
@@ -551,7 +551,7 @@ extension _BatchPaymentsTabPart on _BatchControlCenterScreenState {
                           if (d > 0) dur += ', $d d';
                           return DropdownMenuItem(
                             value: p['id'].toString(),
-                            child: Text('${p['name']} ($dur) - ₹${p['amount']}'),
+                            child: Text('${p['name']} ($dur) - $_batchCurrencySymbol${p['amount']}'),
                           );
                         }),
                         const DropdownMenuItem(
@@ -797,8 +797,8 @@ extension _BatchPaymentsTabPart on _BatchControlCenterScreenState {
                             controller: amountCtrl,
                             keyboardType: TextInputType.number,
                             decoration: InputDecoration(
-                              labelText: 'Total Plan Fee (₹)',
-                              prefixText: '₹ ',
+                              labelText: 'Total Plan Fee ($_batchCurrencySymbol)',
+                              prefixText: '$_batchCurrencySymbol ',
                               border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
                               contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                             ),
@@ -811,8 +811,8 @@ extension _BatchPaymentsTabPart on _BatchControlCenterScreenState {
                             controller: paidCtrl,
                             keyboardType: TextInputType.number,
                             decoration: InputDecoration(
-                              labelText: 'Amount Paid (₹)',
-                              prefixText: '₹ ',
+                              labelText: 'Amount Paid ($_batchCurrencySymbol)',
+                              prefixText: '$_batchCurrencySymbol ',
                               border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
                               contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                             ),
@@ -847,7 +847,7 @@ extension _BatchPaymentsTabPart on _BatchControlCenterScreenState {
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
                           const Text('Remaining Balance Due:', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 12)),
-                          Text('₹$computedBalance', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: computedBalance > 0 ? Colors.orange.shade900 : Colors.green.shade900)),
+                          Text('$_batchCurrencySymbol$computedBalance', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: computedBalance > 0 ? Colors.orange.shade900 : Colors.green.shade900)),
                         ],
                       ),
                     ),
@@ -1028,7 +1028,7 @@ extension _BatchPaymentsTabPart on _BatchControlCenterScreenState {
   }
 
   Widget _buildPaymentsCard() {
-    final currencySymbol = (widget.organization['currency'] ?? '₹').toString();
+    final currencySymbol = _batchCurrencySymbol;
     final batchEnd = _getBatchEndDate();
     final batchPlans = _getBatchPlans();
     final now = DateTime.now();

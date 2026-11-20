@@ -49,6 +49,20 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
 
     final customAttrs = List<Map<String, dynamic>>.from(_registrationConfig['custom_attributes'] ?? []);
 
+    // 4. Session chunking for wide tables (breaks large date ranges like 3 months / 1 year into separate tables)
+    final List<List<Map<String, dynamic>>> sessionChunks = [];
+    final bool hasSessionsCol = _downloadSelectedColumns.contains('sessions');
+    final int sessionLimit = _downloadSessionColumnsLimit;
+
+    if (hasSessionsCol && sessionLimit > 0 && filteredSessions.length > sessionLimit) {
+      for (var i = 0; i < filteredSessions.length; i += sessionLimit) {
+        final end = (i + sessionLimit < filteredSessions.length) ? i + sessionLimit : filteredSessions.length;
+        sessionChunks.add(filteredSessions.sublist(i, end));
+      }
+    } else {
+      sessionChunks.add(filteredSessions);
+    }
+
     return Card(
       elevation: 0,
       color: Colors.white,
@@ -159,7 +173,7 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
                       ),
                       icon: const Icon(Icons.tune_rounded, size: 16),
                       label: Text('Select Columns (${_downloadSelectedColumns.length}) ⚙️'),
-                      onPressed: () => _showDownloadColumnsDialog(customAttrs),
+                      onPressed: () => _showDownloadColumnsDialog(customAttrs, filteredSessions.length),
                     ),
                     OutlinedButton.icon(
                       style: OutlinedButton.styleFrom(
@@ -183,11 +197,11 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
                       style: ElevatedButton.styleFrom(
                         backgroundColor: const Color(0xFF1E40AF),
                         foregroundColor: Colors.white,
-                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
                         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                       ),
                       icon: const Icon(Icons.download_rounded, size: 18),
-                      label: const Text('Download CSV 📥', style: TextStyle(fontWeight: FontWeight.bold)),
+                      label: const Text('CSV 📥', style: TextStyle(fontWeight: FontWeight.bold)),
                       onPressed: () => _exportReportCsv(
                         sessions: filteredSessions,
                         months: filteredMonths,
@@ -196,6 +210,42 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
                         endRange: endRange,
                         customAttrs: customAttrs,
                         copyOnly: false,
+                      ),
+                    ),
+                    ElevatedButton.icon(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFF15803D),
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                      ),
+                      icon: const Icon(Icons.table_chart_rounded, size: 18),
+                      label: const Text('Excel (.xlsx) 📊', style: TextStyle(fontWeight: FontWeight.bold)),
+                      onPressed: () => _exportReportExcel(
+                        sessions: filteredSessions,
+                        months: filteredMonths,
+                        students: _students,
+                        startRange: startRange,
+                        endRange: endRange,
+                        customAttrs: customAttrs,
+                      ),
+                    ),
+                    ElevatedButton.icon(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFFDC2626),
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                      ),
+                      icon: const Icon(Icons.picture_as_pdf_rounded, size: 18),
+                      label: const Text('PDF Report 📄', style: TextStyle(fontWeight: FontWeight.bold)),
+                      onPressed: () => _exportReportPdf(
+                        sessions: filteredSessions,
+                        months: filteredMonths,
+                        students: _students,
+                        startRange: startRange,
+                        endRange: endRange,
+                        customAttrs: customAttrs,
                       ),
                     ),
                   ],
@@ -416,8 +466,25 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
                         backgroundColor: Colors.blue.shade50,
                         side: const BorderSide(color: Color(0xFFBFDBFE)),
                         padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 0),
-                        onPressed: () => _showDownloadColumnsDialog(customAttrs),
+                        onPressed: () => _showDownloadColumnsDialog(customAttrs, filteredSessions.length),
                       ),
+                      if (currentMode == 'attendance' || currentMode == 'combined') ...[
+                        const SizedBox(width: 4),
+                        ActionChip(
+                          avatar: const Icon(Icons.splitscreen_rounded, size: 14, color: Color(0xFF1E40AF)),
+                          label: Text(
+                            _downloadSessionColumnsLimit > 0
+                                ? 'Table Split: $_downloadSessionColumnsLimit cols/table'
+                                    '${sessionChunks.length > 1 ? " (${sessionChunks.length} Tables)" : ""}'
+                                : 'Table Split: All in 1 Table (No Split)',
+                            style: const TextStyle(fontSize: 11, color: Color(0xFF1E40AF), fontWeight: FontWeight.bold),
+                          ),
+                          backgroundColor: const Color(0xFFEFF6FF),
+                          side: const BorderSide(color: Color(0xFF93C5FD)),
+                          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 0),
+                          onPressed: () => _showSessionColumnsLimitDialog(filteredSessions.length),
+                        ),
+                      ],
                     ],
                   ),
                 ],
@@ -503,100 +570,422 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
                 ),
               )
             else
-              Container(
-                decoration: BoxDecoration(
-                  border: Border.all(color: Colors.grey.shade300),
-                  borderRadius: BorderRadius.circular(10),
-                  color: Colors.white,
-                ),
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(10),
-                  child: ScrollConfiguration(
-                    behavior: ScrollConfiguration.of(context).copyWith(
-                      dragDevices: {
-                        PointerDeviceKind.touch,
-                        PointerDeviceKind.mouse,
-                        PointerDeviceKind.trackpad,
-                      },
-                    ),
-                    child: Scrollbar(
-                      controller: _downloadTableHorizontalScrollController,
-                      thumbVisibility: true,
-                      trackVisibility: true,
-                      child: Builder(
-                        builder: (context) {
-                          // Pre-indexes for instant O(1) table row construction
-                          final attendanceLookup = <String, Map<String, dynamic>>{};
-                          for (final r in _allBatchAttendance) {
-                            final sId = r['student_id']?.toString();
-                            if (sId == null) continue;
-                            final sessId = r['session_id'];
-                            if (sessId != null) attendanceLookup['$sId|$sessId'] = r;
-                            final sDate = r['session_date']?.toString();
-                            if (sDate != null) attendanceLookup['$sId|$sDate'] = r;
-                          }
+              Builder(
+                builder: (context) {
+                  // Pre-indexes for instant O(1) table row construction
+                  final attendanceLookup = <String, Map<String, dynamic>>{};
+                  for (final r in _allBatchAttendance) {
+                    final sId = r['student_id']?.toString();
+                    if (sId == null) continue;
+                    final sessId = r['session_id'];
+                    if (sessId != null) attendanceLookup['$sId|$sessId'] = r;
+                    final sDate = r['session_date']?.toString();
+                    if (sDate != null) attendanceLookup['$sId|$sDate'] = r;
+                  }
 
-                          final feesByStudent = <String, List<Map<String, dynamic>>>{};
-                          for (final f in _feeRecords) {
-                            final sId = f['student_id']?.toString();
-                            if (sId != null) {
-                              (feesByStudent[sId] ??= []).add(f);
-                            }
-                          }
-                          for (final list in feesByStudent.values) {
-                            list.sort((a, b) {
-                              final aEnd = a['end_date']?.toString() ?? '';
-                              final bEnd = b['end_date']?.toString() ?? '';
-                              return bEnd.compareTo(aEnd);
-                            });
-                          }
+                  final feesByStudent = <String, List<Map<String, dynamic>>>{};
+                  for (final f in _feeRecords) {
+                    final sId = f['student_id']?.toString();
+                    if (sId != null) {
+                      (feesByStudent[sId] ??= []).add(f);
+                    }
+                  }
+                  for (final list in feesByStudent.values) {
+                    list.sort((a, b) {
+                      final aEnd = a['end_date']?.toString() ?? '';
+                      final bEnd = b['end_date']?.toString() ?? '';
+                      return bEnd.compareTo(aEnd);
+                    });
+                  }
 
-                          final levelNames = <dynamic, String>{
-                            for (final l in _levels) l['id']: (l['name'] ?? '-').toString(),
-                          };
+                  final levelNames = <dynamic, String>{
+                    for (final l in _levels) l['id']: (l['name'] ?? '-').toString(),
+                  };
 
-                          final joiningDates = <String, DateTime>{};
-                          for (final st in displayStudents) {
-                            final sId = st['id'].toString();
-                            joiningDates[sId] = _getStudentJoiningDate(st);
-                          }
+                  final joiningDates = <String, DateTime>{};
+                  for (final st in displayStudents) {
+                    final sId = st['id'].toString();
+                    joiningDates[sId] = _getStudentJoiningDate(st);
+                  }
 
-                          return SingleChildScrollView(
-                            controller: _downloadTableHorizontalScrollController,
-                            scrollDirection: Axis.horizontal,
-                            child: ConstrainedBox(
-                              constraints: const BoxConstraints(minWidth: 800),
-                              child: DataTable(
-                                headingRowColor: WidgetStateProperty.all(const Color(0xFFF1F5F9)),
-                                dataRowMinHeight: 48,
-                                dataRowMaxHeight: 58,
-                                columnSpacing: 18,
-                                columns: _buildDataTableColumns(filteredSessions, filteredMonths, customAttrs, currentMode),
-                                rows: displayStudents.map((st) {
-                                  return _buildDataTableRow(
-                                    st,
-                                    filteredSessions,
-                                    filteredMonths,
-                                    customAttrs,
-                                    currentMode,
-                                    attendanceLookup: attendanceLookup,
-                                    feesByStudent: feesByStudent,
-                                    levelNames: levelNames,
-                                    joiningDates: joiningDates,
-                                  );
-                                }).toList(),
-                              ),
-                            ),
-                          );
-                        },
-                      ),
-                    ),
-                  ),
-                ),
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      for (int chunkIdx = 0; chunkIdx < sessionChunks.length; chunkIdx++) ...[
+                        _buildChunkedTable(
+                          chunkIndex: chunkIdx,
+                          totalChunks: sessionChunks.length,
+                          chunkSessions: sessionChunks[chunkIdx],
+                          allSessions: filteredSessions,
+                          displayStudents: displayStudents,
+                          filteredMonths: filteredMonths,
+                          customAttrs: customAttrs,
+                          currentMode: currentMode,
+                          attendanceLookup: attendanceLookup,
+                          feesByStudent: feesByStudent,
+                          levelNames: levelNames,
+                          joiningDates: joiningDates,
+                        ),
+                        if (chunkIdx < sessionChunks.length - 1) const SizedBox(height: 24),
+                      ],
+                    ],
+                  );
+                },
               ),
           ],
         ),
       ),
+    );
+  }
+
+  // ==========================================
+  // HELPER: RENDER CHUNKED ATTENDANCE TABLE
+  // ==========================================
+  Widget _buildChunkedTable({
+    required int chunkIndex,
+    required int totalChunks,
+    required List<Map<String, dynamic>> chunkSessions,
+    required List<Map<String, dynamic>> allSessions,
+    required List<Map<String, dynamic>> displayStudents,
+    required List<DateTime> filteredMonths,
+    required List<Map<String, dynamic>> customAttrs,
+    required String currentMode,
+    required Map<String, Map<String, dynamic>> attendanceLookup,
+    required Map<String, List<Map<String, dynamic>>> feesByStudent,
+    required Map<dynamic, String> levelNames,
+    required Map<String, DateTime> joiningDates,
+  }) {
+    final startNum = totalChunks > 1 ? (chunkIndex * _downloadSessionColumnsLimit + 1) : 1;
+    final endNum = totalChunks > 1 ? (chunkIndex * _downloadSessionColumnsLimit + chunkSessions.length) : chunkSessions.length;
+
+    String dateSpanText = '';
+    if (chunkSessions.isNotEmpty) {
+      final fStr = chunkSessions.first['session_date']?.toString();
+      final lStr = chunkSessions.last['session_date']?.toString();
+      final fDate = fStr != null ? DateTime.tryParse(fStr) : null;
+      final lDate = lStr != null ? DateTime.tryParse(lStr) : null;
+      final fLabel = fDate != null ? '${fDate.day} ${kMonthsShort[fDate.month - 1]} ${fDate.year}' : (fStr ?? '');
+      final lLabel = lDate != null ? '${lDate.day} ${kMonthsShort[lDate.month - 1]} ${lDate.year}' : (lStr ?? '');
+      dateSpanText = fLabel == lLabel ? fLabel : '$fLabel ➔ $lLabel';
+    }
+
+    final chunkScrollController = _downloadChunkHorizontalControllers.putIfAbsent(
+      chunkIndex,
+      () => ScrollController(),
+    );
+
+    return Container(
+      decoration: BoxDecoration(
+        border: Border.all(color: Colors.grey.shade300),
+        borderRadius: BorderRadius.circular(10),
+        color: Colors.white,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (totalChunks > 1)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+              decoration: BoxDecoration(
+                color: const Color(0xFFF8FAFC),
+                borderRadius: const BorderRadius.vertical(top: Radius.circular(10)),
+                border: Border(bottom: BorderSide(color: Colors.grey.shade200)),
+              ),
+              child: Wrap(
+                spacing: 12,
+                runSpacing: 8,
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF1E40AF),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Text(
+                          'Table ${chunkIndex + 1} of $totalChunks',
+                          style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Text(
+                        chunkSessions.isNotEmpty
+                            ? 'Sessions $startNum to $endNum ($dateSpanText)'
+                            : 'Table Part ${chunkIndex + 1}',
+                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Color(0xFF1E293B)),
+                      ),
+                    ],
+                  ),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: Colors.blue.shade50,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: Colors.blue.shade200),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(Icons.date_range_rounded, size: 13, color: Color(0xFF1E40AF)),
+                        const SizedBox(width: 4),
+                        Text(
+                          '${chunkSessions.length} Date Columns',
+                          style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.blue.shade900),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ScrollConfiguration(
+            behavior: ScrollConfiguration.of(context).copyWith(
+                dragDevices: {
+                  PointerDeviceKind.touch,
+                  PointerDeviceKind.mouse,
+                  PointerDeviceKind.trackpad,
+                },
+              ),
+              child: Scrollbar(
+                controller: chunkScrollController,
+                thumbVisibility: true,
+                trackVisibility: true,
+                child: SingleChildScrollView(
+                  controller: chunkScrollController,
+                  scrollDirection: Axis.horizontal,
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(minWidth: 800),
+                    child: DataTable(
+                      headingRowColor: WidgetStateProperty.all(const Color(0xFFF1F5F9)),
+                      dataRowMinHeight: 48,
+                      dataRowMaxHeight: 58,
+                      columnSpacing: 18,
+                      columns: _buildDataTableColumns(chunkSessions, filteredMonths, customAttrs, currentMode),
+                      rows: displayStudents.map((st) {
+                        return _buildDataTableRow(
+                          st,
+                          chunkSessions,
+                          filteredMonths,
+                          customAttrs,
+                          currentMode,
+                          attendanceLookup: attendanceLookup,
+                          feesByStudent: feesByStudent,
+                          levelNames: levelNames,
+                          joiningDates: joiningDates,
+                          allSessionsForSummary: allSessions,
+                        );
+                      }).toList(),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  // ==========================================
+  // HELPER: QUICK SESSION COLUMN LIMIT DIALOG
+  // ==========================================
+  void _showSessionColumnsLimitDialog(int totalSessionsCount) {
+    int tempLimit = _downloadSessionColumnsLimit;
+    final textController = TextEditingController(text: tempLimit > 0 ? tempLimit.toString() : '');
+
+    showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlgState) {
+          final int tableCount = (tempLimit > 0 && totalSessionsCount > 0)
+              ? (totalSessionsCount / tempLimit).ceil()
+              : 1;
+
+          return AlertDialog(
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            title: Row(
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(color: const Color(0xFFEFF6FF), borderRadius: BorderRadius.circular(8)),
+                  child: const Icon(Icons.splitscreen_rounded, color: Color(0xFF1E40AF), size: 22),
+                ),
+                const SizedBox(width: 12),
+                const Expanded(
+                  child: Text('Split Attendance Table Columns', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                ),
+              ],
+            ),
+            content: SizedBox(
+              width: 480,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Configure how many session date columns appear per table. When reporting over large periods (e.g. 3 months or a full year), this divides attendance into clean, manageable tables.',
+                    style: TextStyle(fontSize: 12, color: Colors.blueGrey.shade700),
+                  ),
+                  const SizedBox(height: 16),
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFF8FAFC),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: const Color(0xFFBFDBFE)),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.info_outline_rounded, size: 18, color: Color(0xFF1E40AF)),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            totalSessionsCount > 0
+                                ? 'Current filter has $totalSessionsCount sessions.'
+                                    '\nWith ${tempLimit > 0 ? "$tempLimit cols/table" : "all columns"}:'
+                                    ' Will generate $tableCount ${tableCount == 1 ? "table" : "tables"}.'
+                                : 'No sessions currently in the selected date range.',
+                            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Color(0xFF1E40AF)),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  const Text('Quick Presets:', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.blueGrey)),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      _buildLimitPresetChoiceChip('15 cols', 15, tempLimit, (v) {
+                        setDlgState(() {
+                          tempLimit = v;
+                          textController.text = v.toString();
+                        });
+                      }),
+                      _buildLimitPresetChoiceChip('20 cols', 20, tempLimit, (v) {
+                        setDlgState(() {
+                          tempLimit = v;
+                          textController.text = v.toString();
+                        });
+                      }),
+                      _buildLimitPresetChoiceChip('25 cols', 25, tempLimit, (v) {
+                        setDlgState(() {
+                          tempLimit = v;
+                          textController.text = v.toString();
+                        });
+                      }),
+                      _buildLimitPresetChoiceChip('30 cols (Default)', 30, tempLimit, (v) {
+                        setDlgState(() {
+                          tempLimit = v;
+                          textController.text = v.toString();
+                        });
+                      }),
+                      _buildLimitPresetChoiceChip('45 cols', 45, tempLimit, (v) {
+                        setDlgState(() {
+                          tempLimit = v;
+                          textController.text = v.toString();
+                        });
+                      }),
+                      _buildLimitPresetChoiceChip('60 cols', 60, tempLimit, (v) {
+                        setDlgState(() {
+                          tempLimit = v;
+                          textController.text = v.toString();
+                        });
+                      }),
+                      _buildLimitPresetChoiceChip('All (1 Table)', 0, tempLimit, (v) {
+                        setDlgState(() {
+                          tempLimit = v;
+                          textController.text = '0';
+                        });
+                      }),
+                    ],
+                  ),
+                  const SizedBox(height: 16),
+                  Row(
+                    children: [
+                      const Text('Custom columns per table:', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                      const SizedBox(width: 10),
+                      SizedBox(
+                        width: 80,
+                        height: 36,
+                        child: TextField(
+                          controller: textController,
+                          keyboardType: TextInputType.number,
+                          decoration: InputDecoration(
+                            hintText: '30',
+                            contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 0),
+                            border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                          ),
+                          onChanged: (val) {
+                            final parsed = int.tryParse(val.trim());
+                            if (parsed != null && parsed >= 0) {
+                              setDlgState(() => tempLimit = parsed);
+                            }
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+              ElevatedButton(
+                style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF1E40AF), foregroundColor: Colors.white),
+                onPressed: () {
+                  Navigator.pop(ctx);
+                  updateState(() {
+                    _downloadSessionColumnsLimit = tempLimit;
+                  });
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(tempLimit > 0
+                          ? 'Attendance table split set to $tempLimit columns per table! ✅'
+                          : 'Attendance table set to show all sessions in 1 table! ✅'),
+                    ),
+                  );
+                },
+                child: const Text('Apply Split'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  // ==========================================
+  // HELPER: LIMIT PRESET CHOICE CHIP
+  // ==========================================
+  Widget _buildLimitPresetChoiceChip(
+    String label,
+    int value,
+    int currentValue,
+    ValueChanged<int> onSelected,
+  ) {
+    final isSelected = currentValue == value;
+    return ChoiceChip(
+      label: Text(
+        label,
+        style: TextStyle(
+          fontSize: 11,
+          fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
+          color: isSelected ? Colors.white : const Color(0xFF1E40AF),
+        ),
+      ),
+      selected: isSelected,
+      selectedColor: const Color(0xFF1E40AF),
+      backgroundColor: Colors.white,
+      side: BorderSide(color: isSelected ? const Color(0xFF1E40AF) : const Color(0xFFBFDBFE)),
+      visualDensity: VisualDensity.compact,
+      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 0),
+      onSelected: (_) => onSelected(value),
     );
   }
 
@@ -747,7 +1136,7 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
         'code': 'PARTIAL',
         'label': 'PARTIAL',
         'status': 'partial',
-        'description': '$planName (Partial - Due ₹${balance.toInt()})',
+        'description': '$planName (Partial - Due $_batchCurrencySymbol${balance.toInt()})',
         'plan_name': planName,
         'balance_due': balance,
       };
@@ -756,7 +1145,7 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
         'code': 'PENDING',
         'label': 'PENDING',
         'status': 'pending',
-        'description': '$planName (Payment Due ₹${balance.toInt()})',
+        'description': '$planName (Payment Due $_batchCurrencySymbol${balance.toInt()})',
         'plan_name': planName,
         'balance_due': balance,
       };
@@ -875,7 +1264,7 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
         cols.add(const DataColumn(label: Text('Unpaid Months', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: Colors.red))));
       }
       if (_downloadSelectedColumns.contains('balance_due')) {
-        cols.add(const DataColumn(label: Text('Balance Due', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: Colors.deepOrange))));
+        cols.add(DataColumn(label: Text('Balance Due ($_batchCurrencySymbol)', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: Colors.deepOrange))));
       }
     }
 
@@ -892,6 +1281,7 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
     Map<String, List<Map<String, dynamic>>>? feesByStudent,
     Map<dynamic, String>? levelNames,
     Map<String, DateTime>? joiningDates,
+    List<Map<String, dynamic>>? allSessionsForSummary,
   }) {
     final sId = st['id'].toString();
     final name = st['full_name'] ?? 'Student';
@@ -926,11 +1316,31 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
     final planName = activePlan?['plan_name'] ?? 'No Active Plan';
     final double totalStudentBalance = studentFees.fold(0.0, (acc, cur) => acc + ((cur['balance_due'] as num?)?.toDouble() ?? 0.0));
 
-    // Attendance computation
+    // Attendance computation (overall summary metrics across all filtered sessions)
     int eligibleCount = 0;
     int presentCount = 0;
-    final List<DataCell> sessionCells = [];
+    final summaryList = allSessionsForSummary ?? filteredSessions;
+    for (final sess in summaryList) {
+      final sDateStr = sess['session_date']?.toString();
+      final sDate = sDateStr != null ? DateTime.tryParse(sDateStr) : null;
+      final sDay = sDate != null ? DateTime(sDate.year, sDate.month, sDate.day) : DateTime(2000);
+      if (!sDay.isBefore(jDate)) {
+        eligibleCount++;
+        final rec = attendanceLookup != null
+            ? (attendanceLookup['$sId|${sess['id']}'] ?? attendanceLookup['$sId|$sDateStr'] ?? const {})
+            : _allBatchAttendance.firstWhere(
+                (r) =>
+                    r['student_id']?.toString() == sId &&
+                    (r['session_id'] == sess['id'] || r['session_date']?.toString() == sDateStr),
+                orElse: () => {},
+              );
+        final isP = rec['status'] == 'present';
+        if (isP) presentCount++;
+      }
+    }
 
+    // Chunk attendance date cells
+    final List<DataCell> sessionCells = [];
     for (final sess in filteredSessions) {
       final sDateStr = sess['session_date']?.toString();
       final sDate = sDateStr != null ? DateTime.tryParse(sDateStr) : null;
@@ -954,7 +1364,6 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
           ),
         );
       } else {
-        eligibleCount++;
         final rec = attendanceLookup != null
             ? (attendanceLookup['$sId|${sess['id']}'] ?? attendanceLookup['$sId|$sDateStr'] ?? const {})
             : _allBatchAttendance.firstWhere(
@@ -964,7 +1373,6 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
                 orElse: () => {},
               );
         final isP = rec['status'] == 'present';
-        if (isP) presentCount++;
 
         sessionCells.add(
           DataCell(
@@ -1035,7 +1443,7 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
         due = (_feeConfig['amount'] as num?)?.toDouble() ?? 0.0;
       }
       final bool showAmount = (code == 'PENDING' || code == 'PARTIAL') && due > 0;
-      final String dueText = due == due.toInt() ? '₹${due.toInt()}' : '₹${due.toStringAsFixed(2)}';
+      final String dueText = due == due.toInt() ? '$_batchCurrencySymbol${due.toInt()}' : '$_batchCurrencySymbol${due.toStringAsFixed(2)}';
 
       monthCells.add(
         DataCell(
@@ -1203,7 +1611,7 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
         cells.add(
           DataCell(
             Text(
-              '₹${totalStudentBalance.toInt()}',
+              '$_batchCurrencySymbol${totalStudentBalance.toInt()}',
               style: TextStyle(
                 fontWeight: FontWeight.bold,
                 fontSize: 12,
@@ -1221,9 +1629,11 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
   // ==========================================
   // CUSTOMIZE COLUMNS DIALOG
   // ==========================================
-  void _showDownloadColumnsDialog(List<Map<String, dynamic>> customAttrs) {
+  void _showDownloadColumnsDialog(List<Map<String, dynamic>> customAttrs, [int totalSessionsCount = 0]) {
     final tempCols = Set<String>.from(_downloadSelectedColumns);
     final reportMode = _downloadReportMode;
+    int tempSessionLimit = _downloadSessionColumnsLimit;
+    final customLimitController = TextEditingController(text: tempSessionLimit > 0 ? tempSessionLimit.toString() : '');
 
     showDialog(
       context: context,
@@ -1315,6 +1725,133 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
                         value: tempCols.contains('sessions'),
                         onChanged: (_) => toggle('sessions'),
                       ),
+                      if (tempCols.contains('sessions')) ...[
+                        Container(
+                          margin: const EdgeInsets.only(left: 12, right: 12, top: 2, bottom: 10),
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFF8FAFC),
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: const Color(0xFFBFDBFE)),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  const Icon(Icons.splitscreen_rounded, size: 16, color: Color(0xFF1E40AF)),
+                                  const SizedBox(width: 8),
+                                  const Expanded(
+                                    child: Text(
+                                      'Split Sessions into Multiple Tables',
+                                      style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: Color(0xFF1E40AF)),
+                                    ),
+                                  ),
+                                  if (tempSessionLimit > 0 && totalSessionsCount > tempSessionLimit)
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                      decoration: BoxDecoration(
+                                        color: Colors.amber.shade100,
+                                        borderRadius: BorderRadius.circular(4),
+                                        border: Border.all(color: Colors.amber.shade400),
+                                      ),
+                                      child: Text(
+                                        '${(totalSessionsCount / tempSessionLimit).ceil()} Tables',
+                                        style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.amber.shade900),
+                                      ),
+                                    ),
+                                ],
+                              ),
+                              const SizedBox(height: 4),
+                              const Text(
+                                'Set max date columns per table to split wide date ranges (e.g. 3 months / 1 year) into clean separate tables.',
+                                style: TextStyle(fontSize: 11, color: Colors.blueGrey),
+                              ),
+                              const SizedBox(height: 8),
+                              Wrap(
+                                spacing: 6,
+                                runSpacing: 6,
+                                children: [
+                                  _buildLimitPresetChoiceChip('15 cols', 15, tempSessionLimit, (v) {
+                                    setDlgState(() {
+                                      tempSessionLimit = v;
+                                      customLimitController.text = v.toString();
+                                    });
+                                  }),
+                                  _buildLimitPresetChoiceChip('20 cols', 20, tempSessionLimit, (v) {
+                                    setDlgState(() {
+                                      tempSessionLimit = v;
+                                      customLimitController.text = v.toString();
+                                    });
+                                  }),
+                                  _buildLimitPresetChoiceChip('25 cols', 25, tempSessionLimit, (v) {
+                                    setDlgState(() {
+                                      tempSessionLimit = v;
+                                      customLimitController.text = v.toString();
+                                    });
+                                  }),
+                                  _buildLimitPresetChoiceChip('30 cols (Default)', 30, tempSessionLimit, (v) {
+                                    setDlgState(() {
+                                      tempSessionLimit = v;
+                                      customLimitController.text = v.toString();
+                                    });
+                                  }),
+                                  _buildLimitPresetChoiceChip('45 cols', 45, tempSessionLimit, (v) {
+                                    setDlgState(() {
+                                      tempSessionLimit = v;
+                                      customLimitController.text = v.toString();
+                                    });
+                                  }),
+                                  _buildLimitPresetChoiceChip('60 cols', 60, tempSessionLimit, (v) {
+                                    setDlgState(() {
+                                      tempSessionLimit = v;
+                                      customLimitController.text = v.toString();
+                                    });
+                                  }),
+                                  _buildLimitPresetChoiceChip('All (No Split)', 0, tempSessionLimit, (v) {
+                                    setDlgState(() {
+                                      tempSessionLimit = v;
+                                      customLimitController.text = '0';
+                                    });
+                                  }),
+                                ],
+                              ),
+                              const SizedBox(height: 8),
+                              Row(
+                                children: [
+                                  const Text('Custom columns: ', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600)),
+                                  SizedBox(
+                                    width: 70,
+                                    height: 30,
+                                    child: TextField(
+                                      controller: customLimitController,
+                                      keyboardType: TextInputType.number,
+                                      decoration: InputDecoration(
+                                        contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 0),
+                                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(6)),
+                                        hintText: '30',
+                                      ),
+                                      onChanged: (val) {
+                                        final parsed = int.tryParse(val.trim());
+                                        if (parsed != null && parsed >= 0) {
+                                          setDlgState(() => tempSessionLimit = parsed);
+                                        }
+                                      },
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Text(
+                                    tempSessionLimit == 0
+                                        ? 'All dates in 1 table'
+                                        : 'Every $tempSessionLimit dates in separate table',
+                                    style: TextStyle(fontSize: 10, color: Colors.blueGrey.shade700, fontStyle: FontStyle.italic),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
                       CheckboxListTile(dense: true, title: const Text('Eligible Classes Count'), value: tempCols.contains('eligible'), onChanged: (_) => toggle('eligible')),
                       CheckboxListTile(dense: true, title: const Text('Total Present Count'), value: tempCols.contains('present'), onChanged: (_) => toggle('present')),
                       CheckboxListTile(dense: true, title: const Text('Total Absent Count'), value: tempCols.contains('absent'), onChanged: (_) => toggle('absent')),
@@ -1348,7 +1885,7 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
                       ),
                       CheckboxListTile(
                         dense: true,
-                        title: const Text('Total Balance Due (₹)'),
+                        title: Text('Total Balance Due ($_batchCurrencySymbol)'),
                         subtitle: const Text('Outstanding fee balance across student plans', style: TextStyle(fontSize: 11)),
                         value: tempCols.contains('balance_due'),
                         onChanged: (_) => toggle('balance_due'),
@@ -1421,9 +1958,16 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
                   Navigator.pop(ctx);
                   updateState(() {
                     _downloadSelectedColumns = tempCols;
+                    _downloadSessionColumnsLimit = tempSessionLimit;
                   });
                   ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(content: Text('Columns updated! Showing ${tempCols.length} columns. ✅')),
+                    SnackBar(
+                      content: Text(
+                        tempSessionLimit > 0
+                            ? 'Columns updated! Showing ${tempCols.length} columns (Split every $tempSessionLimit dates). ✅'
+                            : 'Columns updated! Showing ${tempCols.length} columns (Single table). ✅',
+                      ),
+                    ),
                   );
                 },
                 child: const Text('Apply Columns'),
@@ -1460,53 +2004,19 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
     final buffer = StringBuffer();
     final reportMode = _downloadReportMode;
 
-    // 1. Build Dynamic Headers
-    final headers = <String>[];
-    if (_downloadSelectedColumns.contains('name')) headers.add('"Student Name"');
-    if (_downloadSelectedColumns.contains('roll_number')) headers.add('"Roll Number"');
-    if (_downloadSelectedColumns.contains('phone')) headers.add('"Phone"');
-    if (_downloadSelectedColumns.contains('email')) headers.add('"Email"');
-    if (_downloadSelectedColumns.contains('address')) headers.add('"Address"');
-    if (_downloadSelectedColumns.contains('dob')) headers.add('"Date of Birth"');
-    if (_downloadSelectedColumns.contains('rank')) headers.add('"Progression / Level"');
-    if (_downloadSelectedColumns.contains('joining_date')) headers.add('"Joining Date"');
+    // Session chunking for CSV export
+    final List<List<Map<String, dynamic>>> sessionChunks = [];
+    final bool hasSessionsCol = _downloadSelectedColumns.contains('sessions');
+    final int limit = _downloadSessionColumnsLimit;
 
-    for (final attr in customAttrs) {
-      final key = attr['name']?.toString() ?? '';
-      if (key.isNotEmpty && _downloadSelectedColumns.contains('custom_$key')) {
-        headers.add('"$key"');
+    if (hasSessionsCol && limit > 0 && sessions.length > limit) {
+      for (var i = 0; i < sessions.length; i += limit) {
+        final end = (i + limit < sessions.length) ? i + limit : sessions.length;
+        sessionChunks.add(sessions.sublist(i, end));
       }
+    } else {
+      sessionChunks.add(sessions);
     }
-
-    if (reportMode == 'payments' || reportMode == 'combined') {
-      if (_downloadSelectedColumns.contains('plan_name')) headers.add('"Active Plan"');
-    }
-
-    if (reportMode == 'attendance' || reportMode == 'combined') {
-      if (_downloadSelectedColumns.contains('sessions')) {
-        for (final s in sessions) {
-          final sDateStr = s['session_date']?.toString();
-          final sDate = sDateStr != null ? DateTime.tryParse(sDateStr) : null;
-          final label = sDate != null ? '${sDate.day} ${kMonthsShort[sDate.month - 1]}' : (sDateStr ?? '-');
-          headers.add('"$label"');
-        }
-      }
-      if (_downloadSelectedColumns.contains('eligible')) headers.add('"Eligible Classes"');
-      if (_downloadSelectedColumns.contains('present')) headers.add('"Present"');
-      if (_downloadSelectedColumns.contains('absent')) headers.add('"Absent"');
-      if (_downloadSelectedColumns.contains('attendance_pct')) headers.add('"Attendance %"');
-    }
-
-    if (reportMode == 'payments' || reportMode == 'combined') {
-      for (final m in months) {
-        headers.add('"${kMonthsShort[m.month - 1]} ${m.year}"');
-      }
-      if (_downloadSelectedColumns.contains('paid_months')) headers.add('"Paid Months"');
-      if (_downloadSelectedColumns.contains('unpaid_months')) headers.add('"Unpaid Months"');
-      if (_downloadSelectedColumns.contains('balance_due')) headers.add('"Balance Due (INR)"');
-    }
-
-    buffer.writeln(headers.join(','));
 
     // Pre-indexes for instant O(1) CSV generation
     final attendanceLookup = <String, Map<String, dynamic>>{};
@@ -1538,117 +2048,190 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
       for (final l in _levels) l['id']: (l['name'] ?? '-').toString(),
     };
 
-    // 2. Data rows
-    for (final st in students) {
-      final sId = st['id'].toString();
-      final name = st['full_name'] ?? 'Unnamed';
-      final roll = st['roll_number'] ?? '-';
-      final phone = st['phone'] ?? '-';
-      final email = st['email'] ?? '-';
-      final customData = st['custom_data'] is Map ? Map<String, dynamic>.from(st['custom_data']) : <String, dynamic>{};
-      final address = (customData['address'] ?? '-').toString();
-      final dob = (st['date_of_birth'] ?? customData['dob'] ?? '-').toString();
-      final jDate = _getStudentJoiningDate(st);
-      final jDateStr = '${jDate.day} ${kMonthsShort[jDate.month - 1]} ${jDate.year}';
+    // Iterate through table chunks (e.g. 30 session columns per table)
+    for (int chunkIdx = 0; chunkIdx < sessionChunks.length; chunkIdx++) {
+      final chunkSessions = sessionChunks[chunkIdx];
+      final startIdx = chunkIdx * limit + 1;
+      final endIdx = chunkIdx * limit + chunkSessions.length;
 
-      final rankName = (st['current_level_id'] != null) ? (levelNames[st['current_level_id']] ?? '-') : '-';
-
-      // Fee data
-      final studentFees = feesByStudent[sId] ?? const [];
-      final activePlan = studentFees.isNotEmpty ? studentFees.first : null;
-      final planName = activePlan?['plan_name'] ?? 'No Plan';
-      final double totalBalance = studentFees.fold(0.0, (acc, cur) => acc + ((cur['balance_due'] as num?)?.toDouble() ?? 0.0));
-
-      // Attendance computation
-      int eligibleCount = 0;
-      int presentCount = 0;
-      final List<String> sessionCells = [];
-
-      for (final sess in sessions) {
-        final sDateStr = sess['session_date']?.toString();
-        final sDate = sDateStr != null ? DateTime.tryParse(sDateStr) : null;
-        final sDay = sDate != null ? DateTime(sDate.year, sDate.month, sDate.day) : DateTime(2000);
-
-        if (sDay.isBefore(jDate)) {
-          sessionCells.add('"NILL"');
-        } else {
-          eligibleCount++;
-          final rec = attendanceLookup['$sId|${sess['id']}'] ?? attendanceLookup['$sId|$sDateStr'] ?? const {};
-          final isP = rec['status'] == 'present';
-          if (isP) {
-            presentCount++;
-            sessionCells.add('"P"');
-          } else {
-            sessionCells.add('"A"');
-          }
-        }
+      if (sessionChunks.length > 1) {
+        final fStr = chunkSessions.isNotEmpty ? chunkSessions.first['session_date']?.toString() : '';
+        final lStr = chunkSessions.isNotEmpty ? chunkSessions.last['session_date']?.toString() : '';
+        final fDate = fStr != null ? DateTime.tryParse(fStr) : null;
+        final lDate = lStr != null ? DateTime.tryParse(lStr) : null;
+        final fLabel = fDate != null ? '${fDate.day} ${kMonthsShort[fDate.month - 1]} ${fDate.year}' : (fStr ?? '');
+        final lLabel = lDate != null ? '${lDate.day} ${kMonthsShort[lDate.month - 1]} ${lDate.year}' : (lStr ?? '');
+        buffer.writeln('"=== TABLE ${chunkIdx + 1} OF ${sessionChunks.length} : Sessions $startIdx to $endIdx ($fLabel to $lLabel) ==="');
       }
 
-      final absentCount = eligibleCount - presentCount;
-      final pctStr = eligibleCount > 0 ? '${((presentCount / eligibleCount) * 100).toStringAsFixed(1)}%' : 'N/A';
-
-      // Monthly Fee computation
-      int paidMonthsCount = 0;
-      int unpaidMonthsCount = 0;
-      final List<String> monthCells = [];
-
-      for (final m in months) {
-        final feeStatus = _getStudentMonthlyFeeStatus(
-          student: st,
-          monthDate: m,
-          precomputedJoiningDate: jDate,
-          precomputedStudentFees: studentFees,
-        );
-        final code = feeStatus['code'];
-        if (code == 'PAID') paidMonthsCount++;
-        if (code == 'UNPAID') unpaidMonthsCount++;
-        final double due = (feeStatus['balance_due'] as num?)?.toDouble() ?? 0.0;
-        if ((code == 'PENDING' || code == 'PARTIAL') && due > 0) {
-          final amtStr = due == due.toInt() ? '₹${due.toInt()}' : '₹${due.toStringAsFixed(2)}';
-          monthCells.add('"$code ($amtStr)"');
-        } else {
-          monthCells.add('"$code"');
-        }
-      }
-
-      final row = <dynamic>[];
-      if (_downloadSelectedColumns.contains('name')) row.add('"$name"');
-      if (_downloadSelectedColumns.contains('roll_number')) row.add('"$roll"');
-      if (_downloadSelectedColumns.contains('phone')) row.add('"$phone"');
-      if (_downloadSelectedColumns.contains('email')) row.add('"$email"');
-      if (_downloadSelectedColumns.contains('address')) row.add('"$address"');
-      if (_downloadSelectedColumns.contains('dob')) row.add('"$dob"');
-      if (_downloadSelectedColumns.contains('rank')) row.add('"$rankName"');
-      if (_downloadSelectedColumns.contains('joining_date')) row.add('"$jDateStr"');
+      // 1. Build Dynamic Headers for this chunk
+      final headers = <String>[];
+      if (_downloadSelectedColumns.contains('name')) headers.add('"Student Name"');
+      if (_downloadSelectedColumns.contains('roll_number')) headers.add('"Roll Number"');
+      if (_downloadSelectedColumns.contains('phone')) headers.add('"Phone"');
+      if (_downloadSelectedColumns.contains('email')) headers.add('"Email"');
+      if (_downloadSelectedColumns.contains('address')) headers.add('"Address"');
+      if (_downloadSelectedColumns.contains('dob')) headers.add('"Date of Birth"');
+      if (_downloadSelectedColumns.contains('rank')) headers.add('"Progression / Level"');
+      if (_downloadSelectedColumns.contains('joining_date')) headers.add('"Joining Date"');
 
       for (final attr in customAttrs) {
         final key = attr['name']?.toString() ?? '';
         if (key.isNotEmpty && _downloadSelectedColumns.contains('custom_$key')) {
-          final val = (customData[key] ?? '-').toString();
-          row.add('"$val"');
+          headers.add('"$key"');
         }
       }
 
       if (reportMode == 'payments' || reportMode == 'combined') {
-        if (_downloadSelectedColumns.contains('plan_name')) row.add('"$planName"');
+        if (_downloadSelectedColumns.contains('plan_name')) headers.add('"Active Plan"');
       }
 
       if (reportMode == 'attendance' || reportMode == 'combined') {
-        if (_downloadSelectedColumns.contains('sessions')) row.addAll(sessionCells);
-        if (_downloadSelectedColumns.contains('eligible')) row.add(eligibleCount);
-        if (_downloadSelectedColumns.contains('present')) row.add(presentCount);
-        if (_downloadSelectedColumns.contains('absent')) row.add(absentCount);
-        if (_downloadSelectedColumns.contains('attendance_pct')) row.add('"$pctStr"');
+        if (_downloadSelectedColumns.contains('sessions')) {
+          for (final s in chunkSessions) {
+            final sDateStr = s['session_date']?.toString();
+            final sDate = sDateStr != null ? DateTime.tryParse(sDateStr) : null;
+            final label = sDate != null ? '${sDate.day} ${kMonthsShort[sDate.month - 1]}' : (sDateStr ?? '-');
+            headers.add('"$label"');
+          }
+        }
+        if (_downloadSelectedColumns.contains('eligible')) headers.add('"Eligible Classes"');
+        if (_downloadSelectedColumns.contains('present')) headers.add('"Present"');
+        if (_downloadSelectedColumns.contains('absent')) headers.add('"Absent"');
+        if (_downloadSelectedColumns.contains('attendance_pct')) headers.add('"Attendance %"');
       }
 
       if (reportMode == 'payments' || reportMode == 'combined') {
-        row.addAll(monthCells);
-        if (_downloadSelectedColumns.contains('paid_months')) row.add(paidMonthsCount);
-        if (_downloadSelectedColumns.contains('unpaid_months')) row.add(unpaidMonthsCount);
-        if (_downloadSelectedColumns.contains('balance_due')) row.add(totalBalance.toInt());
+        for (final m in months) {
+          headers.add('"${kMonthsShort[m.month - 1]} ${m.year}"');
+        }
+        if (_downloadSelectedColumns.contains('paid_months')) headers.add('"Paid Months"');
+        if (_downloadSelectedColumns.contains('unpaid_months')) headers.add('"Unpaid Months"');
+        if (_downloadSelectedColumns.contains('balance_due')) headers.add('"Balance Due ($_batchCurrencyCode)"');
       }
 
-      buffer.writeln(row.join(','));
+      buffer.writeln(headers.join(','));
+
+      // 2. Data rows for this chunk
+      for (final st in students) {
+        final sId = st['id'].toString();
+        final name = st['full_name'] ?? 'Unnamed';
+        final roll = st['roll_number'] ?? '-';
+        final phone = st['phone'] ?? '-';
+        final email = st['email'] ?? '-';
+        final customData = st['custom_data'] is Map ? Map<String, dynamic>.from(st['custom_data']) : <String, dynamic>{};
+        final address = (customData['address'] ?? '-').toString();
+        final dob = (st['date_of_birth'] ?? customData['dob'] ?? '-').toString();
+        final jDate = _getStudentJoiningDate(st);
+        final jDateStr = '${jDate.day} ${kMonthsShort[jDate.month - 1]} ${jDate.year}';
+
+        final rankName = (st['current_level_id'] != null) ? (levelNames[st['current_level_id']] ?? '-') : '-';
+
+        // Fee data
+        final studentFees = feesByStudent[sId] ?? const [];
+        final activePlan = studentFees.isNotEmpty ? studentFees.first : null;
+        final planName = activePlan?['plan_name'] ?? 'No Plan';
+        final double totalBalance = studentFees.fold(0.0, (acc, cur) => acc + ((cur['balance_due'] as num?)?.toDouble() ?? 0.0));
+
+        // Attendance summary across ALL sessions in range
+        int eligibleCount = 0;
+        int presentCount = 0;
+        for (final sess in sessions) {
+          final sDateStr = sess['session_date']?.toString();
+          final sDate = sDateStr != null ? DateTime.tryParse(sDateStr) : null;
+          final sDay = sDate != null ? DateTime(sDate.year, sDate.month, sDate.day) : DateTime(2000);
+          if (!sDay.isBefore(jDate)) {
+            eligibleCount++;
+            final rec = attendanceLookup['$sId|${sess['id']}'] ?? attendanceLookup['$sId|$sDateStr'] ?? const {};
+            if (rec['status'] == 'present') presentCount++;
+          }
+        }
+        final absentCount = eligibleCount - presentCount;
+        final pctStr = eligibleCount > 0 ? '${((presentCount / eligibleCount) * 100).toStringAsFixed(1)}%' : 'N/A';
+
+        // Chunk date cells
+        final List<String> sessionCells = [];
+        for (final sess in chunkSessions) {
+          final sDateStr = sess['session_date']?.toString();
+          final sDate = sDateStr != null ? DateTime.tryParse(sDateStr) : null;
+          final sDay = sDate != null ? DateTime(sDate.year, sDate.month, sDate.day) : DateTime(2000);
+
+          if (sDay.isBefore(jDate)) {
+            sessionCells.add('"NILL"');
+          } else {
+            final rec = attendanceLookup['$sId|${sess['id']}'] ?? attendanceLookup['$sId|$sDateStr'] ?? const {};
+            final isP = rec['status'] == 'present';
+            sessionCells.add(isP ? '"P"' : '"A"');
+          }
+        }
+
+        // Monthly Fee computation
+        int paidMonthsCount = 0;
+        int unpaidMonthsCount = 0;
+        final List<String> monthCells = [];
+
+        for (final m in months) {
+          final feeStatus = _getStudentMonthlyFeeStatus(
+            student: st,
+            monthDate: m,
+            precomputedJoiningDate: jDate,
+            precomputedStudentFees: studentFees,
+          );
+          final code = feeStatus['code'];
+          if (code == 'PAID') paidMonthsCount++;
+          if (code == 'UNPAID') unpaidMonthsCount++;
+          final double due = (feeStatus['balance_due'] as num?)?.toDouble() ?? 0.0;
+          if ((code == 'PENDING' || code == 'PARTIAL') && due > 0) {
+            final amtStr = due == due.toInt() ? '$_batchCurrencySymbol${due.toInt()}' : '$_batchCurrencySymbol${due.toStringAsFixed(2)}';
+            monthCells.add('"$code ($amtStr)"');
+          } else {
+            monthCells.add('"$code"');
+          }
+        }
+
+        final row = <dynamic>[];
+        if (_downloadSelectedColumns.contains('name')) row.add('"$name"');
+        if (_downloadSelectedColumns.contains('roll_number')) row.add('"$roll"');
+        if (_downloadSelectedColumns.contains('phone')) row.add('"$phone"');
+        if (_downloadSelectedColumns.contains('email')) row.add('"$email"');
+        if (_downloadSelectedColumns.contains('address')) row.add('"$address"');
+        if (_downloadSelectedColumns.contains('dob')) row.add('"$dob"');
+        if (_downloadSelectedColumns.contains('rank')) row.add('"$rankName"');
+        if (_downloadSelectedColumns.contains('joining_date')) row.add('"$jDateStr"');
+
+        for (final attr in customAttrs) {
+          final key = attr['name']?.toString() ?? '';
+          if (key.isNotEmpty && _downloadSelectedColumns.contains('custom_$key')) {
+            final val = (customData[key] ?? '-').toString();
+            row.add('"$val"');
+          }
+        }
+
+        if (reportMode == 'payments' || reportMode == 'combined') {
+          if (_downloadSelectedColumns.contains('plan_name')) row.add('"$planName"');
+        }
+
+        if (reportMode == 'attendance' || reportMode == 'combined') {
+          if (_downloadSelectedColumns.contains('sessions')) row.addAll(sessionCells);
+          if (_downloadSelectedColumns.contains('eligible')) row.add(eligibleCount);
+          if (_downloadSelectedColumns.contains('present')) row.add(presentCount);
+          if (_downloadSelectedColumns.contains('absent')) row.add(absentCount);
+          if (_downloadSelectedColumns.contains('attendance_pct')) row.add('"$pctStr"');
+        }
+
+        if (reportMode == 'payments' || reportMode == 'combined') {
+          row.addAll(monthCells);
+          if (_downloadSelectedColumns.contains('paid_months')) row.add(paidMonthsCount);
+          if (_downloadSelectedColumns.contains('unpaid_months')) row.add(unpaidMonthsCount);
+          if (_downloadSelectedColumns.contains('balance_due')) row.add(totalBalance.toInt());
+        }
+
+        buffer.writeln(row.join(','));
+      }
+
+      if (sessionChunks.length > 1) {
+        buffer.writeln();
+      }
     }
 
     final csvContent = buffer.toString();
@@ -1685,6 +2268,558 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
             textColor: Colors.amber,
             onPressed: () => _showCsvPreviewDialog(fileName, csvContent),
           ),
+        ),
+      );
+    }
+  }
+
+  // ==========================================
+  // EXCEL EXPORT (.XLSX) WITH MULTI-SHEET SUPPORT
+  // ==========================================
+  Future<void> _exportReportExcel({
+    required List<Map<String, dynamic>> sessions,
+    required List<DateTime> months,
+    required List<Map<String, dynamic>> students,
+    required DateTime startRange,
+    required DateTime endRange,
+    required List<Map<String, dynamic>> customAttrs,
+  }) async {
+    final reportMode = _downloadReportMode;
+    final excel = xl.Excel.createExcel();
+
+    // Session chunking for tables
+    final List<List<Map<String, dynamic>>> sessionChunks = [];
+    final bool hasSessionsCol = _downloadSelectedColumns.contains('sessions');
+    final int limit = _downloadSessionColumnsLimit;
+
+    if (hasSessionsCol && limit > 0 && sessions.length > limit) {
+      for (var i = 0; i < sessions.length; i += limit) {
+        final end = (i + limit < sessions.length) ? i + limit : sessions.length;
+        sessionChunks.add(sessions.sublist(i, end));
+      }
+    } else {
+      sessionChunks.add(sessions);
+    }
+
+    // Pre-indexes for instant lookups
+    final attendanceLookup = <String, Map<String, dynamic>>{};
+    for (final r in _allBatchAttendance) {
+      final sId = r['student_id']?.toString();
+      if (sId == null) continue;
+      final sessId = r['session_id'];
+      if (sessId != null) attendanceLookup['$sId|$sessId'] = r;
+      final sDate = r['session_date']?.toString();
+      if (sDate != null) attendanceLookup['$sId|$sDate'] = r;
+    }
+
+    final feesByStudent = <String, List<Map<String, dynamic>>>{};
+    for (final f in _feeRecords) {
+      final sId = f['student_id']?.toString();
+      if (sId != null) {
+        (feesByStudent[sId] ??= []).add(f);
+      }
+    }
+    for (final list in feesByStudent.values) {
+      list.sort((a, b) {
+        final aEnd = a['end_date']?.toString() ?? '';
+        final bEnd = b['end_date']?.toString() ?? '';
+        return bEnd.compareTo(aEnd);
+      });
+    }
+
+    final levelNames = <dynamic, String>{
+      for (final l in _levels) l['id']: (l['name'] ?? '-').toString(),
+    };
+
+    final defaultSheetName = excel.getDefaultSheet() ?? 'Sheet1';
+
+    for (int chunkIdx = 0; chunkIdx < sessionChunks.length; chunkIdx++) {
+      final chunkSessions = sessionChunks[chunkIdx];
+      final startIdx = chunkIdx * limit + 1;
+      final endIdx = chunkIdx * limit + chunkSessions.length;
+
+      String sheetTitle = 'Attendance Report';
+      if (sessionChunks.length > 1) {
+        sheetTitle = 'Table ${chunkIdx + 1} (Sess $startIdx-$endIdx)';
+      }
+      // Excel sheet names cannot exceed 31 chars and no special chars
+      final safeSheetName = sheetTitle.replaceAll(RegExp(r'[\\/?*\[\]:]'), ' ').trim();
+      final finalSheetName = safeSheetName.length > 31 ? safeSheetName.substring(0, 31) : safeSheetName;
+
+      if (chunkIdx == 0) {
+        excel.rename(defaultSheetName, finalSheetName);
+      }
+      final sheet = excel[finalSheetName];
+
+      // 1. Build Headers
+      final headers = <xl.CellValue>[];
+      if (_downloadSelectedColumns.contains('name')) headers.add(xl.TextCellValue('Student Name'));
+      if (_downloadSelectedColumns.contains('roll_number')) headers.add(xl.TextCellValue('Roll Number'));
+      if (_downloadSelectedColumns.contains('phone')) headers.add(xl.TextCellValue('Phone'));
+      if (_downloadSelectedColumns.contains('email')) headers.add(xl.TextCellValue('Email'));
+      if (_downloadSelectedColumns.contains('address')) headers.add(xl.TextCellValue('Address'));
+      if (_downloadSelectedColumns.contains('dob')) headers.add(xl.TextCellValue('Date of Birth'));
+      if (_downloadSelectedColumns.contains('rank')) headers.add(xl.TextCellValue('Progression / Level'));
+      if (_downloadSelectedColumns.contains('joining_date')) headers.add(xl.TextCellValue('Joining Date'));
+
+      for (final attr in customAttrs) {
+        final key = attr['name']?.toString() ?? '';
+        if (key.isNotEmpty && _downloadSelectedColumns.contains('custom_$key')) {
+          headers.add(xl.TextCellValue(key));
+        }
+      }
+
+      if (reportMode == 'payments' || reportMode == 'combined') {
+        if (_downloadSelectedColumns.contains('plan_name')) headers.add(xl.TextCellValue('Active Plan'));
+      }
+
+      if (reportMode == 'attendance' || reportMode == 'combined') {
+        if (_downloadSelectedColumns.contains('sessions')) {
+          for (final s in chunkSessions) {
+            final sDateStr = s['session_date']?.toString();
+            final sDate = sDateStr != null ? DateTime.tryParse(sDateStr) : null;
+            final label = sDate != null ? '${sDate.day} ${kMonthsShort[sDate.month - 1]}' : (sDateStr ?? '-');
+            headers.add(xl.TextCellValue(label));
+          }
+        }
+        if (_downloadSelectedColumns.contains('eligible')) headers.add(xl.TextCellValue('Eligible Classes'));
+        if (_downloadSelectedColumns.contains('present')) headers.add(xl.TextCellValue('Present'));
+        if (_downloadSelectedColumns.contains('absent')) headers.add(xl.TextCellValue('Absent'));
+        if (_downloadSelectedColumns.contains('attendance_pct')) headers.add(xl.TextCellValue('Attendance %'));
+      }
+
+      if (reportMode == 'payments' || reportMode == 'combined') {
+        for (final m in months) {
+          headers.add(xl.TextCellValue('${kMonthsShort[m.month - 1]} ${m.year}'));
+        }
+        if (_downloadSelectedColumns.contains('paid_months')) headers.add(xl.TextCellValue('Paid Months'));
+        if (_downloadSelectedColumns.contains('unpaid_months')) headers.add(xl.TextCellValue('Unpaid Months'));
+        if (_downloadSelectedColumns.contains('balance_due')) headers.add(xl.TextCellValue('Balance Due ($_batchCurrencyCode)'));
+      }
+
+      sheet.appendRow(headers);
+
+      // 2. Data Rows
+      for (final st in students) {
+        final sId = st['id'].toString();
+        final name = st['full_name'] ?? 'Unnamed';
+        final roll = st['roll_number'] ?? '-';
+        final phone = st['phone'] ?? '-';
+        final email = st['email'] ?? '-';
+        final customData = st['custom_data'] is Map ? Map<String, dynamic>.from(st['custom_data']) : <String, dynamic>{};
+        final address = (customData['address'] ?? '-').toString();
+        final dob = (st['date_of_birth'] ?? customData['dob'] ?? '-').toString();
+        final jDate = _getStudentJoiningDate(st);
+        final jDateStr = '${jDate.day} ${kMonthsShort[jDate.month - 1]} ${jDate.year}';
+        final rankName = (st['current_level_id'] != null) ? (levelNames[st['current_level_id']] ?? '-') : '-';
+
+        // Fee data
+        final studentFees = feesByStudent[sId] ?? const [];
+        final activePlan = studentFees.isNotEmpty ? studentFees.first : null;
+        final planName = activePlan?['plan_name'] ?? 'No Plan';
+        final double totalBalance = studentFees.fold(0.0, (acc, cur) => acc + ((cur['balance_due'] as num?)?.toDouble() ?? 0.0));
+
+        // Overall attendance summary across all sessions in range
+        int eligibleCount = 0;
+        int presentCount = 0;
+        for (final sess in sessions) {
+          final sDateStr = sess['session_date']?.toString();
+          final sDate = sDateStr != null ? DateTime.tryParse(sDateStr) : null;
+          final sDay = sDate != null ? DateTime(sDate.year, sDate.month, sDate.day) : DateTime(2000);
+          if (!sDay.isBefore(jDate)) {
+            eligibleCount++;
+            final rec = attendanceLookup['$sId|${sess['id']}'] ?? attendanceLookup['$sId|$sDateStr'] ?? const {};
+            if (rec['status'] == 'present') presentCount++;
+          }
+        }
+        final absentCount = eligibleCount - presentCount;
+        final pctStr = eligibleCount > 0 ? '${((presentCount / eligibleCount) * 100).toStringAsFixed(1)}%' : 'N/A';
+
+        // Chunk date cells
+        final List<xl.CellValue> sessionCells = [];
+        for (final sess in chunkSessions) {
+          final sDateStr = sess['session_date']?.toString();
+          final sDate = sDateStr != null ? DateTime.tryParse(sDateStr) : null;
+          final sDay = sDate != null ? DateTime(sDate.year, sDate.month, sDate.day) : DateTime(2000);
+
+          if (sDay.isBefore(jDate)) {
+            sessionCells.add(xl.TextCellValue('Nill'));
+          } else {
+            final rec = attendanceLookup['$sId|${sess['id']}'] ?? attendanceLookup['$sId|$sDateStr'] ?? const {};
+            final isP = rec['status'] == 'present';
+            sessionCells.add(xl.TextCellValue(isP ? 'P' : 'A'));
+          }
+        }
+
+        // Monthly fees
+        int paidMonthsCount = 0;
+        int unpaidMonthsCount = 0;
+        final List<xl.CellValue> monthCells = [];
+
+        for (final m in months) {
+          final feeStatus = _getStudentMonthlyFeeStatus(
+            student: st,
+            monthDate: m,
+            precomputedJoiningDate: jDate,
+            precomputedStudentFees: studentFees,
+          );
+          final code = feeStatus['code'];
+          if (code == 'PAID') paidMonthsCount++;
+          if (code == 'UNPAID') unpaidMonthsCount++;
+          final double due = (feeStatus['balance_due'] as num?)?.toDouble() ?? 0.0;
+          if ((code == 'PENDING' || code == 'PARTIAL') && due > 0) {
+            final amtStr = due == due.toInt() ? '$_batchCurrencySymbol${due.toInt()}' : '$_batchCurrencySymbol${due.toStringAsFixed(2)}';
+            monthCells.add(xl.TextCellValue('$code ($amtStr)'));
+          } else {
+            monthCells.add(xl.TextCellValue('$code'));
+          }
+        }
+
+        final row = <xl.CellValue>[];
+        if (_downloadSelectedColumns.contains('name')) row.add(xl.TextCellValue(name));
+        if (_downloadSelectedColumns.contains('roll_number')) row.add(xl.TextCellValue(roll));
+        if (_downloadSelectedColumns.contains('phone')) row.add(xl.TextCellValue(phone));
+        if (_downloadSelectedColumns.contains('email')) row.add(xl.TextCellValue(email));
+        if (_downloadSelectedColumns.contains('address')) row.add(xl.TextCellValue(address));
+        if (_downloadSelectedColumns.contains('dob')) row.add(xl.TextCellValue(dob));
+        if (_downloadSelectedColumns.contains('rank')) row.add(xl.TextCellValue(rankName));
+        if (_downloadSelectedColumns.contains('joining_date')) row.add(xl.TextCellValue(jDateStr));
+
+        for (final attr in customAttrs) {
+          final key = attr['name']?.toString() ?? '';
+          if (key.isNotEmpty && _downloadSelectedColumns.contains('custom_$key')) {
+            row.add(xl.TextCellValue((customData[key] ?? '-').toString()));
+          }
+        }
+
+        if (reportMode == 'payments' || reportMode == 'combined') {
+          if (_downloadSelectedColumns.contains('plan_name')) row.add(xl.TextCellValue(planName));
+        }
+
+        if (reportMode == 'attendance' || reportMode == 'combined') {
+          if (_downloadSelectedColumns.contains('sessions')) row.addAll(sessionCells);
+          if (_downloadSelectedColumns.contains('eligible')) row.add(xl.IntCellValue(eligibleCount));
+          if (_downloadSelectedColumns.contains('present')) row.add(xl.IntCellValue(presentCount));
+          if (_downloadSelectedColumns.contains('absent')) row.add(xl.IntCellValue(absentCount));
+          if (_downloadSelectedColumns.contains('attendance_pct')) row.add(xl.TextCellValue(pctStr));
+        }
+
+        if (reportMode == 'payments' || reportMode == 'combined') {
+          row.addAll(monthCells);
+          if (_downloadSelectedColumns.contains('paid_months')) row.add(xl.IntCellValue(paidMonthsCount));
+          if (_downloadSelectedColumns.contains('unpaid_months')) row.add(xl.IntCellValue(unpaidMonthsCount));
+          if (_downloadSelectedColumns.contains('balance_due')) row.add(xl.IntCellValue(totalBalance.toInt()));
+        }
+
+        sheet.appendRow(row);
+      }
+    }
+
+    final bytes = excel.encode();
+    if (bytes == null) return;
+
+    final sDateFormatted = '${startRange.year}-${startRange.month.toString().padLeft(2, '0')}-${startRange.day.toString().padLeft(2, '0')}';
+    final eDateFormatted = '${endRange.year}-${endRange.month.toString().padLeft(2, '0')}-${endRange.day.toString().padLeft(2, '0')}';
+    final batchName = (widget.batch['name'] ?? 'batch').toString().replaceAll(RegExp(r'\s+'), '_');
+    final modePrefix = reportMode == 'payments' ? 'fees' : (reportMode == 'combined' ? 'master_report' : 'attendance');
+    final fileName = '${modePrefix}_${batchName}_${sDateFormatted}_to_$eDateFormatted.xlsx';
+
+    final savedPath = await downloadRawBytes(fileName, bytes, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Excel downloaded! "$fileName" 📊 ${savedPath != null ? "($savedPath)" : ""}'),
+          backgroundColor: const Color(0xFF15803D),
+          duration: const Duration(seconds: 4),
+        ),
+      );
+    }
+  }
+
+  // ==========================================
+  // PDF REPORT EXPORT (.PDF) WITH LANDSCAPE MULTI-PAGE
+  // ==========================================
+  Future<void> _exportReportPdf({
+    required List<Map<String, dynamic>> sessions,
+    required List<DateTime> months,
+    required List<Map<String, dynamic>> students,
+    required DateTime startRange,
+    required DateTime endRange,
+    required List<Map<String, dynamic>> customAttrs,
+  }) async {
+    final reportMode = _downloadReportMode;
+
+    pw.ThemeData? pdfTheme;
+    try {
+      final fontRegular = await PdfGoogleFonts.notoSansRegular();
+      final fontBold = await PdfGoogleFonts.notoSansBold();
+      pdfTheme = pw.ThemeData.withFont(
+        base: fontRegular,
+        bold: fontBold,
+      );
+    } catch (e) {
+      debugPrint('PdfGoogleFonts fallback to default theme: $e');
+    }
+    final pdf = pw.Document(theme: pdfTheme);
+
+    final batchName = (widget.batch['name'] ?? 'Batch').toString();
+    final sDateFormatted = '${startRange.day} ${kMonthsShort[startRange.month - 1]} ${startRange.year}';
+    final eDateFormatted = '${endRange.day} ${kMonthsShort[endRange.month - 1]} ${endRange.year}';
+
+    // Session chunking for PDF (optimal landscape view is max 25 columns)
+    final List<List<Map<String, dynamic>>> sessionChunks = [];
+    final bool hasSessionsCol = _downloadSelectedColumns.contains('sessions');
+    final int pdfLimit = _downloadSessionColumnsLimit > 0 ? _downloadSessionColumnsLimit : 25;
+
+    if (hasSessionsCol && sessions.length > pdfLimit) {
+      for (var i = 0; i < sessions.length; i += pdfLimit) {
+        final end = (i + pdfLimit < sessions.length) ? i + pdfLimit : sessions.length;
+        sessionChunks.add(sessions.sublist(i, end));
+      }
+    } else {
+      sessionChunks.add(sessions);
+    }
+
+    // Pre-indexes
+    final attendanceLookup = <String, Map<String, dynamic>>{};
+    for (final r in _allBatchAttendance) {
+      final sId = r['student_id']?.toString();
+      if (sId == null) continue;
+      final sessId = r['session_id'];
+      if (sessId != null) attendanceLookup['$sId|$sessId'] = r;
+      final sDate = r['session_date']?.toString();
+      if (sDate != null) attendanceLookup['$sId|$sDate'] = r;
+    }
+
+    final feesByStudent = <String, List<Map<String, dynamic>>>{};
+    for (final f in _feeRecords) {
+      final sId = f['student_id']?.toString();
+      if (sId != null) {
+        (feesByStudent[sId] ??= []).add(f);
+      }
+    }
+    for (final list in feesByStudent.values) {
+      list.sort((a, b) {
+        final aEnd = a['end_date']?.toString() ?? '';
+        final bEnd = b['end_date']?.toString() ?? '';
+        return bEnd.compareTo(aEnd);
+      });
+    }
+
+    final levelNames = <dynamic, String>{
+      for (final l in _levels) l['id']: (l['name'] ?? '-').toString(),
+    };
+
+    for (int chunkIdx = 0; chunkIdx < sessionChunks.length; chunkIdx++) {
+      final chunkSessions = sessionChunks[chunkIdx];
+      final startIdx = chunkIdx * pdfLimit + 1;
+      final endIdx = chunkIdx * pdfLimit + chunkSessions.length;
+
+      // 1. Build Headers
+      final headers = <String>[];
+      if (_downloadSelectedColumns.contains('name')) headers.add('Student Name');
+      if (_downloadSelectedColumns.contains('roll_number')) headers.add('Roll #');
+      if (_downloadSelectedColumns.contains('phone')) headers.add('Phone');
+      if (_downloadSelectedColumns.contains('rank')) headers.add('Level');
+
+      for (final attr in customAttrs) {
+        final key = attr['name']?.toString() ?? '';
+        if (key.isNotEmpty && _downloadSelectedColumns.contains('custom_$key')) {
+          headers.add(key);
+        }
+      }
+
+      if (reportMode == 'payments' || reportMode == 'combined') {
+        if (_downloadSelectedColumns.contains('plan_name')) headers.add('Plan');
+      }
+
+      if (reportMode == 'attendance' || reportMode == 'combined') {
+        if (_downloadSelectedColumns.contains('sessions')) {
+          for (final s in chunkSessions) {
+            final sDateStr = s['session_date']?.toString();
+            final sDate = sDateStr != null ? DateTime.tryParse(sDateStr) : null;
+            headers.add(sDate != null ? '${sDate.day}/${sDate.month}' : (sDateStr ?? '-'));
+          }
+        }
+        if (_downloadSelectedColumns.contains('eligible')) headers.add('Eligible');
+        if (_downloadSelectedColumns.contains('present')) headers.add('Present');
+        if (_downloadSelectedColumns.contains('absent')) headers.add('Absent');
+        if (_downloadSelectedColumns.contains('attendance_pct')) headers.add('Att. %');
+      }
+
+      if (reportMode == 'payments' || reportMode == 'combined') {
+        for (final m in months) {
+          headers.add(kMonthsShort[m.month - 1]);
+        }
+        if (_downloadSelectedColumns.contains('paid_months')) headers.add('Paid');
+        if (_downloadSelectedColumns.contains('unpaid_months')) headers.add('Unpaid');
+        if (_downloadSelectedColumns.contains('balance_due')) headers.add('Due ($_batchCurrencyCode)');
+      }
+
+      // 2. Build Rows
+      final tableData = <List<String>>[];
+      for (final st in students) {
+        final sId = st['id'].toString();
+        final name = st['full_name'] ?? 'Unnamed';
+        final roll = st['roll_number'] ?? '-';
+        final phone = st['phone'] ?? '-';
+        final customData = st['custom_data'] is Map ? Map<String, dynamic>.from(st['custom_data']) : <String, dynamic>{};
+        final jDate = _getStudentJoiningDate(st);
+        final rankName = (st['current_level_id'] != null) ? (levelNames[st['current_level_id']] ?? '-') : '-';
+
+        // Fee data
+        final studentFees = feesByStudent[sId] ?? const [];
+        final activePlan = studentFees.isNotEmpty ? studentFees.first : null;
+        final planName = activePlan?['plan_name'] ?? '-';
+        final double totalBalance = studentFees.fold(0.0, (acc, cur) => acc + ((cur['balance_due'] as num?)?.toDouble() ?? 0.0));
+
+        // Overall attendance summary
+        int eligibleCount = 0;
+        int presentCount = 0;
+        for (final sess in sessions) {
+          final sDateStr = sess['session_date']?.toString();
+          final sDate = sDateStr != null ? DateTime.tryParse(sDateStr) : null;
+          final sDay = sDate != null ? DateTime(sDate.year, sDate.month, sDate.day) : DateTime(2000);
+          if (!sDay.isBefore(jDate)) {
+            eligibleCount++;
+            final rec = attendanceLookup['$sId|${sess['id']}'] ?? attendanceLookup['$sId|$sDateStr'] ?? const {};
+            if (rec['status'] == 'present') presentCount++;
+          }
+        }
+        final absentCount = eligibleCount - presentCount;
+        final pctStr = eligibleCount > 0 ? '${((presentCount / eligibleCount) * 100).toStringAsFixed(0)}%' : 'N/A';
+
+        // Chunk date cells
+        final List<String> sessionCells = [];
+        for (final sess in chunkSessions) {
+          final sDateStr = sess['session_date']?.toString();
+          final sDate = sDateStr != null ? DateTime.tryParse(sDateStr) : null;
+          final sDay = sDate != null ? DateTime(sDate.year, sDate.month, sDate.day) : DateTime(2000);
+
+          if (sDay.isBefore(jDate)) {
+            sessionCells.add('Nill');
+          } else {
+            final rec = attendanceLookup['$sId|${sess['id']}'] ?? attendanceLookup['$sId|$sDateStr'] ?? const {};
+            sessionCells.add(rec['status'] == 'present' ? 'P' : 'A');
+          }
+        }
+
+        // Monthly fees
+        int paidMonthsCount = 0;
+        int unpaidMonthsCount = 0;
+        final List<String> monthCells = [];
+
+        for (final m in months) {
+          final feeStatus = _getStudentMonthlyFeeStatus(
+            student: st,
+            monthDate: m,
+            precomputedJoiningDate: jDate,
+            precomputedStudentFees: studentFees,
+          );
+          final code = feeStatus['code'];
+          if (code == 'PAID') paidMonthsCount++;
+          if (code == 'UNPAID') unpaidMonthsCount++;
+          final double due = (feeStatus['balance_due'] as num?)?.toDouble() ?? 0.0;
+          if ((code == 'PENDING' || code == 'PARTIAL') && due > 0) {
+            monthCells.add('$code($_batchCurrencySymbol${due.toInt()})');
+          } else {
+            monthCells.add('$code');
+          }
+        }
+
+        final row = <String>[];
+        if (_downloadSelectedColumns.contains('name')) row.add(name);
+        if (_downloadSelectedColumns.contains('roll_number')) row.add(roll);
+        if (_downloadSelectedColumns.contains('phone')) row.add(phone);
+        if (_downloadSelectedColumns.contains('rank')) row.add(rankName);
+
+        for (final attr in customAttrs) {
+          final key = attr['name']?.toString() ?? '';
+          if (key.isNotEmpty && _downloadSelectedColumns.contains('custom_$key')) {
+            row.add((customData[key] ?? '-').toString());
+          }
+        }
+
+        if (reportMode == 'payments' || reportMode == 'combined') {
+          if (_downloadSelectedColumns.contains('plan_name')) row.add(planName);
+        }
+
+        if (reportMode == 'attendance' || reportMode == 'combined') {
+          if (_downloadSelectedColumns.contains('sessions')) row.addAll(sessionCells);
+          if (_downloadSelectedColumns.contains('eligible')) row.add('$eligibleCount');
+          if (_downloadSelectedColumns.contains('present')) row.add('$presentCount');
+          if (_downloadSelectedColumns.contains('absent')) row.add('$absentCount');
+          if (_downloadSelectedColumns.contains('attendance_pct')) row.add(pctStr);
+        }
+
+        if (reportMode == 'payments' || reportMode == 'combined') {
+          row.addAll(monthCells);
+          if (_downloadSelectedColumns.contains('paid_months')) row.add('$paidMonthsCount');
+          if (_downloadSelectedColumns.contains('unpaid_months')) row.add('$unpaidMonthsCount');
+          if (_downloadSelectedColumns.contains('balance_due')) row.add('$_batchCurrencySymbol${totalBalance.toInt()}');
+        }
+
+        tableData.add(row);
+      }
+
+      pdf.addPage(
+        pw.MultiPage(
+          pageFormat: p.PdfPageFormat.a4.landscape,
+          margin: const pw.EdgeInsets.all(16),
+          header: (context) => pw.Container(
+            margin: const pw.EdgeInsets.only(bottom: 10),
+            padding: const pw.EdgeInsets.only(bottom: 6),
+            decoration: const pw.BoxDecoration(border: pw.Border(bottom: pw.BorderSide(color: p.PdfColors.grey300))),
+            child: pw.Row(
+              mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+              children: [
+                pw.Column(
+                  crossAxisAlignment: pw.CrossAxisAlignment.start,
+                  children: [
+                    pw.Text('$batchName - ${reportMode.toUpperCase()} REPORT', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 13, color: p.PdfColors.blue900)),
+                    pw.Text('Date Range: $sDateFormatted to $eDateFormatted ${sessionChunks.length > 1 ? "| Table ${chunkIdx + 1} of ${sessionChunks.length} (Sessions $startIdx-$endIdx)" : ""}', style: const pw.TextStyle(fontSize: 9, color: p.PdfColors.grey700)),
+                  ],
+                ),
+                pw.Text('Generated: ${DateTime.now().day}/${DateTime.now().month}/${DateTime.now().year}', style: const pw.TextStyle(fontSize: 8, color: p.PdfColors.grey600)),
+              ],
+            ),
+          ),
+          footer: (context) => pw.Container(
+            margin: const pw.EdgeInsets.only(top: 8),
+            alignment: pw.Alignment.centerRight,
+            child: pw.Text('Page ${context.pageNumber} of ${context.pagesCount}', style: const pw.TextStyle(fontSize: 8, color: p.PdfColors.grey600)),
+          ),
+          build: (context) => [
+            pw.TableHelper.fromTextArray(
+              headers: headers,
+              data: tableData,
+              headerStyle: pw.TextStyle(color: p.PdfColors.white, fontWeight: pw.FontWeight.bold, fontSize: 7),
+              headerDecoration: const pw.BoxDecoration(color: p.PdfColors.blue800),
+              cellStyle: const pw.TextStyle(fontSize: 6.5),
+              cellAlignment: pw.Alignment.center,
+              cellPadding: const pw.EdgeInsets.symmetric(horizontal: 3, vertical: 3),
+              rowDecoration: const pw.BoxDecoration(border: pw.Border(bottom: pw.BorderSide(color: p.PdfColors.grey200, width: 0.5))),
+            ),
+          ],
+        ),
+      );
+    }
+
+    final bytes = await pdf.save();
+    final filePrefix = reportMode == 'payments' ? 'fees' : (reportMode == 'combined' ? 'master_report' : 'attendance');
+    final sStr = '${startRange.year}-${startRange.month.toString().padLeft(2, '0')}-${startRange.day.toString().padLeft(2, '0')}';
+    final eStr = '${endRange.year}-${endRange.month.toString().padLeft(2, '0')}-${endRange.day.toString().padLeft(2, '0')}';
+    final fileName = '${filePrefix}_${batchName.replaceAll(RegExp(r'\s+'), '_')}_${sStr}_to_$eStr.pdf';
+
+    final savedPath = await downloadRawBytes(fileName, bytes, 'application/pdf');
+
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('PDF downloaded! "$fileName" 📄 ${savedPath != null ? "($savedPath)" : ""}'),
+          backgroundColor: const Color(0xFFDC2626),
+          duration: const Duration(seconds: 4),
         ),
       );
     }
