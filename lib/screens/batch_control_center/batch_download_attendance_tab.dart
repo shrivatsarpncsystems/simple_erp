@@ -11,8 +11,8 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
     final endRange = _effectiveDownloadEndDate;
     final currentMode = _downloadReportMode; // 'attendance', 'payments', 'combined'
 
-    // 1. Filter sessions that fall strictly within [startRange, endRange]
-    final filteredSessions = _sessions.where((s) {
+    // 1. Filter sessions that fall strictly within [startRange, endRange] and NOT excluded
+    final allInRangeSessions = _sessions.where((s) {
       final sDateStr = s['session_date']?.toString();
       if (sDateStr == null) return false;
       final d = DateTime.tryParse(sDateStr);
@@ -22,6 +22,22 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
       final endDay = DateTime(endRange.year, endRange.month, endRange.day);
       return !sDay.isBefore(startDay) && !sDay.isAfter(endDay);
     }).toList();
+
+    final filteredSessions = allInRangeSessions.where((s) {
+      final sDateStr = s['session_date']?.toString();
+      if (sDateStr == null) return false;
+      final d = DateTime.tryParse(sDateStr);
+      if (d == null) return false;
+      final sDay = DateTime(d.year, d.month, d.day);
+      final dateKey = '${sDay.year}-${sDay.month.toString().padLeft(2, '0')}-${sDay.day.toString().padLeft(2, '0')}';
+      if (_downloadExcludedDates.contains(dateKey)) return false;
+      final sId = s['id']?.toString() ?? '';
+      if (_downloadExcludedSessionIds.contains(sId)) return false;
+      return true;
+    }).toList();
+
+    final int excludedSessionsCount = allInRangeSessions.length - filteredSessions.length;
+    final int excludedDatesCount = _downloadExcludedDates.length;
 
     filteredSessions.sort((a, b) {
       final da = DateTime.tryParse(a['session_date']?.toString() ?? '') ?? DateTime(2000);
@@ -171,18 +187,8 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
                         side: const BorderSide(color: Color(0xFF1E40AF)),
                         foregroundColor: const Color(0xFF1E40AF),
                       ),
-                      icon: const Icon(Icons.tune_rounded, size: 16),
-                      label: Text('Select Columns (${_downloadSelectedColumns.length}) ⚙️'),
-                      onPressed: () => _showDownloadColumnsDialog(customAttrs, filteredSessions.length),
-                    ),
-                    OutlinedButton.icon(
-                      style: OutlinedButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                        side: const BorderSide(color: Color(0xFF1E40AF)),
-                        foregroundColor: const Color(0xFF1E40AF),
-                      ),
                       icon: const Icon(Icons.copy_rounded, size: 16),
-                      label: const Text('Copy CSV 📋'),
+                      label: const Text('Copy CSV'),
                       onPressed: () => _exportReportCsv(
                         sessions: filteredSessions,
                         months: filteredMonths,
@@ -201,7 +207,7 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
                         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                       ),
                       icon: const Icon(Icons.download_rounded, size: 18),
-                      label: const Text('CSV 📥', style: TextStyle(fontWeight: FontWeight.bold)),
+                      label: const Text('CSV', style: TextStyle(fontWeight: FontWeight.bold)),
                       onPressed: () => _exportReportCsv(
                         sessions: filteredSessions,
                         months: filteredMonths,
@@ -220,7 +226,7 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
                         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                       ),
                       icon: const Icon(Icons.table_chart_rounded, size: 18),
-                      label: const Text('Excel (.xlsx) 📊', style: TextStyle(fontWeight: FontWeight.bold)),
+                      label: const Text('Excel (.xlsx)', style: TextStyle(fontWeight: FontWeight.bold)),
                       onPressed: () => _exportReportExcel(
                         sessions: filteredSessions,
                         months: filteredMonths,
@@ -238,7 +244,7 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
                         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                       ),
                       icon: const Icon(Icons.picture_as_pdf_rounded, size: 18),
-                      label: const Text('PDF Report 📄', style: TextStyle(fontWeight: FontWeight.bold)),
+                      label: const Text('PDF Report', style: TextStyle(fontWeight: FontWeight.bold)),
                       onPressed: () => _exportReportPdf(
                         sessions: filteredSessions,
                         months: filteredMonths,
@@ -285,132 +291,169 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  LayoutBuilder(
-                    builder: (context, dateConstraints) {
-                      final isNarrowDate = dateConstraints.maxWidth < 550;
-                      final startPicker = InkWell(
-                        onTap: () async {
-                          final picked = await showDatePicker(
-                            context: context,
-                            initialDate: startRange,
-                            firstDate: DateTime(2020),
-                            lastDate: DateTime(2035),
-                          );
-                          if (picked != null) {
-                            updateState(() => _downloadStartDate = picked);
-                          }
-                        },
-                        borderRadius: BorderRadius.circular(8),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                          decoration: BoxDecoration(
-                            color: Colors.white,
-                            borderRadius: BorderRadius.circular(8),
-                            border: Border.all(color: Colors.grey.shade300),
-                          ),
-                          child: Row(
-                            children: [
-                              const Icon(Icons.calendar_today_rounded, size: 16, color: Color(0xFF1E40AF)),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      currentMode == 'payments' ? 'Start Month' : 'Start Date',
-                                      style: const TextStyle(fontSize: 10, color: Colors.blueGrey, fontWeight: FontWeight.bold),
-                                    ),
-                                    Text(
-                                      currentMode == 'payments'
-                                          ? '${kMonths[startRange.month - 1]} ${startRange.year}'
-                                          : _formatDate(startRange),
-                                      style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold),
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ],
-                          ),
+                  // 3. Travel-Style Date Range & Excluded Sessions Card
+                  InkWell(
+                    onTap: () => _showFlightStyleDateRangeAndSessionPicker(context, updateState),
+                    borderRadius: BorderRadius.circular(12),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: (excludedSessionsCount > 0 || excludedDatesCount > 0)
+                              ? Colors.amber.shade400
+                              : const Color(0xFF93C5FD),
+                          width: 1.5,
                         ),
-                      );
-
-                      final endPicker = InkWell(
-                        onTap: () async {
-                          final picked = await showDatePicker(
-                            context: context,
-                            initialDate: endRange,
-                            firstDate: DateTime(2020),
-                            lastDate: DateTime(2035),
-                          );
-                          if (picked != null) {
-                            updateState(() => _downloadEndDate = picked);
-                          }
-                        },
-                        borderRadius: BorderRadius.circular(8),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                          decoration: BoxDecoration(
-                            color: Colors.white,
-                            borderRadius: BorderRadius.circular(8),
-                            border: Border.all(color: Colors.grey.shade300),
+                        boxShadow: [
+                          BoxShadow(
+                            color: const Color(0xFF1E40AF).withValues(alpha: 0.05),
+                            blurRadius: 8,
+                            offset: const Offset(0, 2),
                           ),
-                          child: Row(
-                            children: [
-                              const Icon(Icons.event_available_rounded, size: 16, color: Color(0xFF1E40AF)),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      currentMode == 'payments' ? 'End Month' : 'End Date',
-                                      style: const TextStyle(fontSize: 10, color: Colors.blueGrey, fontWeight: FontWeight.bold),
-                                    ),
-                                    Text(
-                                      currentMode == 'payments'
-                                          ? '${kMonths[endRange.month - 1]} ${endRange.year}'
-                                          : _formatDate(endRange),
-                                      style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold),
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      );
-
-                      if (isNarrowDate) {
-                        return Column(
-                          children: [
-                            startPicker,
-                            const Padding(
-                              padding: EdgeInsets.symmetric(vertical: 6),
-                              child: Icon(Icons.arrow_downward_rounded, color: Colors.blueGrey, size: 18),
-                            ),
-                            endPicker,
-                          ],
-                        );
-                      }
-
-                      return Row(
-                        children: [
-                          Expanded(child: startPicker),
-                          const Padding(
-                            padding: EdgeInsets.symmetric(horizontal: 12),
-                            child: Icon(Icons.arrow_forward_rounded, color: Colors.blueGrey, size: 20),
-                          ),
-                          Expanded(child: endPicker),
                         ],
-                      );
-                    },
+                      ),
+                      child: LayoutBuilder(
+                        builder: (context, boxConstraints) {
+                          final isNarrow = boxConstraints.maxWidth < 640;
+
+                          final startBox = Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.all(9),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFFEFF6FF),
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                                child: const Icon(Icons.calendar_today_rounded, size: 18, color: Color(0xFF1E40AF)),
+                              ),
+                              const SizedBox(width: 10),
+                              Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    currentMode == 'payments' ? 'START MONTH' : 'START DATE',
+                                    style: const TextStyle(fontSize: 10, color: Colors.blueGrey, fontWeight: FontWeight.bold, letterSpacing: 0.5),
+                                  ),
+                                  Text(
+                                    currentMode == 'payments'
+                                        ? '${kMonths[startRange.month - 1]} ${startRange.year}'
+                                        : _formatDateWithDay(startRange),
+                                    style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: Color(0xFF0F172A)),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          );
+
+                          final endBox = Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.all(9),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFFEFF6FF),
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                                child: const Icon(Icons.event_available_rounded, size: 18, color: Color(0xFF1E40AF)),
+                              ),
+                              const SizedBox(width: 10),
+                              Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    currentMode == 'payments' ? 'END MONTH' : 'END DATE',
+                                    style: const TextStyle(fontSize: 10, color: Colors.blueGrey, fontWeight: FontWeight.bold, letterSpacing: 0.5),
+                                  ),
+                                  Text(
+                                    currentMode == 'payments'
+                                        ? '${kMonths[endRange.month - 1]} ${endRange.year}'
+                                        : _formatDateWithDay(endRange),
+                                    style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: Color(0xFF0F172A)),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          );
+
+                          final statusBadge = Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                            decoration: BoxDecoration(
+                              color: excludedSessionsCount > 0
+                                  ? Colors.amber.shade50
+                                  : const Color(0xFFEFF6FF),
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(
+                                color: excludedSessionsCount > 0
+                                    ? Colors.amber.shade300
+                                    : const Color(0xFFBFDBFE),
+                              ),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  excludedSessionsCount > 0
+                                      ? Icons.filter_alt_rounded
+                                      : Icons.calendar_month_rounded,
+                                  size: 15,
+                                  color: excludedSessionsCount > 0 ? Colors.amber.shade900 : const Color(0xFF1E40AF),
+                                ),
+                                const SizedBox(width: 6),
+                                Text(
+                                  excludedSessionsCount > 0
+                                      ? '${filteredSessions.length} Selected ($excludedSessionsCount Omitted)'
+                                      : '${filteredSessions.length} Sessions Included',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.bold,
+                                    color: excludedSessionsCount > 0 ? Colors.amber.shade900 : const Color(0xFF1E40AF),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          );
+
+                          if (isNarrow) {
+                            return Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    Expanded(child: startBox),
+                                    const Padding(
+                                      padding: EdgeInsets.symmetric(horizontal: 6),
+                                      child: Icon(Icons.arrow_forward_rounded, size: 16, color: Colors.blueGrey),
+                                    ),
+                                    Expanded(child: endBox),
+                                  ],
+                                ),
+                                const SizedBox(height: 10),
+                                Align(alignment: Alignment.centerRight, child: statusBadge),
+                              ],
+                            );
+                          }
+
+                          return Row(
+                            children: [
+                              startBox,
+                              const Padding(
+                                padding: EdgeInsets.symmetric(horizontal: 14),
+                                child: Icon(Icons.arrow_forward_rounded, size: 18, color: Colors.blueGrey),
+                              ),
+                              endBox,
+                              const Spacer(),
+                              statusBadge,
+                            ],
+                          );
+                        },
+                      ),
+                    ),
                   ),
                   const SizedBox(height: 12),
-                  // Quick Preset Chips
+                  // Quick Preset Chips + Reset Exclusions Chip
                   Wrap(
                     spacing: 8,
                     runSpacing: 6,
@@ -423,6 +466,8 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
                         updateState(() {
                           _downloadStartDate = sStr != null ? DateTime.tryParse(sStr) : null;
                           _downloadEndDate = eStr != null ? DateTime.tryParse(eStr) : null;
+                          _downloadExcludedDates.clear();
+                          _downloadExcludedSessionIds.clear();
                         });
                       }),
                       _buildPresetChip('This Month', () {
@@ -430,6 +475,8 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
                         updateState(() {
                           _downloadStartDate = DateTime(now.year, now.month, 1);
                           _downloadEndDate = DateTime(now.year, now.month + 1, 0);
+                          _downloadExcludedDates.clear();
+                          _downloadExcludedSessionIds.clear();
                         });
                       }),
                       _buildPresetChip('Next 3 Months', () {
@@ -437,6 +484,8 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
                         updateState(() {
                           _downloadStartDate = DateTime(now.year, now.month, 1);
                           _downloadEndDate = DateTime(now.year, now.month + 3, 0);
+                          _downloadExcludedDates.clear();
+                          _downloadExcludedSessionIds.clear();
                         });
                       }),
                       _buildPresetChip('Last 30 Days', () {
@@ -444,8 +493,26 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
                         updateState(() {
                           _downloadStartDate = now.subtract(const Duration(days: 30));
                           _downloadEndDate = now;
+                          _downloadExcludedDates.clear();
+                          _downloadExcludedSessionIds.clear();
                         });
                       }),
+                      if (excludedSessionsCount > 0 || excludedDatesCount > 0)
+                        ActionChip(
+                          avatar: const Icon(Icons.refresh_rounded, size: 14, color: Color(0xFFB45309)),
+                          label: Text(
+                            'Restore ${excludedSessionsCount > 0 ? "$excludedSessionsCount Omitted Sessions" : "$excludedDatesCount Omitted Days"}',
+                            style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFFB45309)),
+                          ),
+                          backgroundColor: Colors.amber.shade50,
+                          side: BorderSide(color: Colors.amber.shade300),
+                          onPressed: () {
+                            updateState(() {
+                              _downloadExcludedDates.clear();
+                              _downloadExcludedSessionIds.clear();
+                            });
+                          },
+                        ),
                     ],
                   ),
                   const SizedBox(height: 12),
@@ -946,8 +1013,8 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
                   ScaffoldMessenger.of(context).showSnackBar(
                     SnackBar(
                       content: Text(tempLimit > 0
-                          ? 'Attendance table split set to $tempLimit columns per table! ✅'
-                          : 'Attendance table set to show all sessions in 1 table! ✅'),
+                          ? 'Attendance table split set to $tempLimit columns per table.'
+                          : 'Attendance table set to show all sessions in 1 table.'),
                     ),
                   );
                 },
@@ -1964,8 +2031,8 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
                     SnackBar(
                       content: Text(
                         tempSessionLimit > 0
-                            ? 'Columns updated! Showing ${tempCols.length} columns (Split every $tempSessionLimit dates). ✅'
-                            : 'Columns updated! Showing ${tempCols.length} columns (Single table). ✅',
+                            ? 'Columns updated! Showing ${tempCols.length} columns (Split every $tempSessionLimit dates).'
+                            : 'Columns updated! Showing ${tempCols.length} columns (Single table).',
                       ),
                     ),
                   );
@@ -2247,7 +2314,7 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
-            content: Text('Report CSV copied to clipboard! 📋 Paste it directly into Excel or Google Sheets.'),
+            content: Text('Report CSV copied to clipboard. Paste it directly into Excel or Google Sheets.'),
             backgroundColor: Color(0xFF1E40AF),
           ),
         );
@@ -2529,7 +2596,7 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Excel downloaded! "$fileName" 📊 ${savedPath != null ? "($savedPath)" : ""}'),
+          content: Text('Excel downloaded: "$fileName" ${savedPath != null ? "($savedPath)" : ""}'),
           backgroundColor: const Color(0xFF15803D),
           duration: const Duration(seconds: 4),
         ),
@@ -2817,7 +2884,7 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('PDF downloaded! "$fileName" 📄 ${savedPath != null ? "($savedPath)" : ""}'),
+          content: Text('PDF downloaded: "$fileName" ${savedPath != null ? "($savedPath)" : ""}'),
           backgroundColor: const Color(0xFFDC2626),
           duration: const Duration(seconds: 4),
         ),
@@ -2930,7 +2997,7 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
               Clipboard.setData(ClipboardData(text: content));
               Navigator.pop(ctx);
               ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(content: Text('CSV copied to clipboard! 📋')),
+                const SnackBar(content: Text('CSV copied to clipboard.')),
               );
             },
           ),
@@ -2964,6 +3031,708 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
         const SizedBox(width: 4),
         Text(label, style: const TextStyle(fontSize: 11, color: Colors.blueGrey)),
       ],
+    );
+  }
+
+  // ==========================================
+  // DATE RANGE & DAY EXCLUSION SELECTOR
+  // ==========================================
+  void _showFlightStyleDateRangeAndSessionPicker(
+    BuildContext context,
+    void Function(void Function()) updateParentState,
+  ) {
+    DateTime? tempStart = _downloadStartDate ?? _effectiveDownloadStartDate;
+    DateTime? tempEnd = _downloadEndDate ?? _effectiveDownloadEndDate;
+    if (tempStart.isAfter(tempEnd)) {
+      final swap = tempStart;
+      tempStart = tempEnd;
+      tempEnd = swap;
+    }
+    tempStart = DateTime(tempStart.year, tempStart.month, tempStart.day);
+    tempEnd = DateTime(tempEnd.year, tempEnd.month, tempEnd.day);
+
+    final Set<String> tempExcludedDates = Set<String>.from(_downloadExcludedDates);
+    final Set<String> tempExcludedSessionIds = Set<String>.from(_downloadExcludedSessionIds);
+
+    // Active picker target: 'start', 'end', or 'toggle_days'
+    String activeTarget = 'start';
+    DateTime displayedMonth = DateTime(tempStart.year, tempStart.month, 1);
+
+    // Index all sessions by date 'YYYY-MM-DD'
+    final Map<String, List<Map<String, dynamic>>> sessionsByDateKey = {};
+    for (final s in _sessions) {
+      final sDateStr = s['session_date']?.toString();
+      if (sDateStr == null) continue;
+      final parsed = DateTime.tryParse(sDateStr);
+      if (parsed == null) continue;
+      final key = '${parsed.year}-${parsed.month.toString().padLeft(2, '0')}-${parsed.day.toString().padLeft(2, '0')}';
+      sessionsByDateKey.putIfAbsent(key, () => []).add(s);
+    }
+
+    showDialog(
+      context: context,
+      barrierDismissible: true,
+      builder: (dlgCtx) => StatefulBuilder(
+        builder: (ctx, setDlgState) {
+          final bool hasRange = tempStart != null && tempEnd != null;
+          final startDay = hasRange ? DateTime(tempStart!.year, tempStart!.month, tempStart!.day) : null;
+          final endDay = hasRange ? DateTime(tempEnd!.year, tempEnd!.month, tempEnd!.day) : null;
+
+          // Compute included & excluded sessions in current temp range
+          int totalSessionsInRange = 0;
+          int includedSessionsCount = 0;
+          int excludedSessionsCount = 0;
+
+          if (hasRange) {
+            for (final s in _sessions) {
+              final sDateStr = s['session_date']?.toString();
+              if (sDateStr == null) continue;
+              final parsed = DateTime.tryParse(sDateStr);
+              if (parsed == null) continue;
+              final sDay = DateTime(parsed.year, parsed.month, parsed.day);
+              if (sDay.isBefore(startDay!) || sDay.isAfter(endDay!)) continue;
+
+              totalSessionsInRange++;
+              final key = '${sDay.year}-${sDay.month.toString().padLeft(2, '0')}-${sDay.day.toString().padLeft(2, '0')}';
+              final sId = s['id']?.toString() ?? '';
+              if (tempExcludedDates.contains(key) || tempExcludedSessionIds.contains(sId)) {
+                excludedSessionsCount++;
+              } else {
+                includedSessionsCount++;
+              }
+            }
+          }
+
+          // Calendar days for displayedMonth
+          final daysInMonth = DateTime(displayedMonth.year, displayedMonth.month + 1, 0).day;
+          final firstWeekday = DateTime(displayedMonth.year, displayedMonth.month, 1).weekday % 7; // 0=Sun, 1=Mon...
+          final numRows = ((firstWeekday + daysInMonth) / 7).ceil();
+
+          return Dialog(
+            backgroundColor: Colors.white,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 580),
+              child: SingleChildScrollView(
+                child: Padding(
+                  padding: const EdgeInsets.all(20),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      // Header
+                      Row(
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.all(8),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFEFF6FF),
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: const Icon(Icons.date_range_rounded, color: Color(0xFF1E40AF), size: 20),
+                          ),
+                          const SizedBox(width: 10),
+                          const Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'Select Date Range & Custom Days',
+                                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Color(0xFF0F172A)),
+                                ),
+                                Text(
+                                  'Pick boundaries, then tap any date inside the range to include or exclude it',
+                                  style: TextStyle(fontSize: 11, color: Colors.blueGrey),
+                                ),
+                              ],
+                            ),
+                          ),
+                          IconButton(
+                            icon: const Icon(Icons.close_rounded, size: 20, color: Colors.blueGrey),
+                            onPressed: () => Navigator.pop(ctx),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 16),
+
+                      // Connected Start/End Tabs
+                      Container(
+                        padding: const EdgeInsets.all(4),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFF1F5F9),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: Colors.grey.shade300),
+                        ),
+                        child: Row(
+                          children: [
+                            // Start Date Tab
+                            Expanded(
+                              child: InkWell(
+                                onTap: () => setDlgState(() => activeTarget = 'start'),
+                                borderRadius: BorderRadius.circular(9),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                                  decoration: BoxDecoration(
+                                    color: activeTarget == 'start' ? Colors.white : Colors.transparent,
+                                    borderRadius: BorderRadius.circular(9),
+                                    border: activeTarget == 'start'
+                                        ? Border.all(color: const Color(0xFF1E40AF), width: 1.5)
+                                        : null,
+                                    boxShadow: activeTarget == 'start'
+                                        ? [BoxShadow(color: Colors.black.withValues(alpha: 0.05), blurRadius: 4)]
+                                        : null,
+                                  ),
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        'START DATE',
+                                        style: TextStyle(
+                                          fontSize: 9,
+                                          fontWeight: FontWeight.bold,
+                                          color: activeTarget == 'start' ? const Color(0xFF1E40AF) : Colors.blueGrey,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 2),
+                                      Text(
+                                        tempStart != null ? _formatDateWithDay(tempStart) : 'Select Start Date',
+                                        style: TextStyle(
+                                          fontSize: 13,
+                                          fontWeight: tempStart != null ? FontWeight.bold : FontWeight.normal,
+                                          color: tempStart != null
+                                              ? (activeTarget == 'start' ? const Color(0xFF1E40AF) : Colors.black87)
+                                              : Colors.blueGrey.shade400,
+                                          fontStyle: tempStart == null ? FontStyle.italic : FontStyle.normal,
+                                        ),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                            const Padding(
+                              padding: EdgeInsets.symmetric(horizontal: 4),
+                              child: Icon(Icons.arrow_forward_rounded, size: 16, color: Colors.blueGrey),
+                            ),
+                            // End Date Tab
+                            Expanded(
+                              child: InkWell(
+                                onTap: () => setDlgState(() => activeTarget = 'end'),
+                                borderRadius: BorderRadius.circular(9),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                                  decoration: BoxDecoration(
+                                    color: activeTarget == 'end' ? Colors.white : Colors.transparent,
+                                    borderRadius: BorderRadius.circular(9),
+                                    border: activeTarget == 'end'
+                                        ? Border.all(color: const Color(0xFF1E40AF), width: 1.5)
+                                        : null,
+                                    boxShadow: activeTarget == 'end'
+                                        ? [BoxShadow(color: Colors.black.withValues(alpha: 0.05), blurRadius: 4)]
+                                        : null,
+                                  ),
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        'END DATE',
+                                        style: TextStyle(
+                                          fontSize: 9,
+                                          fontWeight: FontWeight.bold,
+                                          color: activeTarget == 'end' ? const Color(0xFF1E40AF) : Colors.blueGrey,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 2),
+                                      Text(
+                                        tempEnd != null ? _formatDateWithDay(tempEnd) : 'Select End Date',
+                                        style: TextStyle(
+                                          fontSize: 13,
+                                          fontWeight: tempEnd != null ? FontWeight.bold : FontWeight.normal,
+                                          color: tempEnd != null
+                                              ? (activeTarget == 'end' ? const Color(0xFF1E40AF) : Colors.black87)
+                                              : Colors.blueGrey.shade400,
+                                          fontStyle: tempEnd == null ? FontStyle.italic : FontStyle.normal,
+                                        ),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+
+                      // Mode Indicator & Hint Banner
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                        decoration: BoxDecoration(
+                          color: activeTarget == 'toggle_days' ? Colors.amber.shade50 : const Color(0xFFEFF6FF),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(
+                            color: activeTarget == 'toggle_days' ? Colors.amber.shade300 : const Color(0xFFBFDBFE),
+                          ),
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(
+                              activeTarget == 'toggle_days' ? Icons.content_cut_rounded : Icons.info_outline_rounded,
+                              size: 15,
+                              color: activeTarget == 'toggle_days' ? Colors.amber.shade900 : const Color(0xFF1E40AF),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                tempStart == null
+                                    ? 'Tap any calendar date to select your START date.'
+                                    : (tempEnd == null
+                                        ? 'Tap any calendar date to select your END date.'
+                                        : (activeTarget == 'toggle_days'
+                                            ? 'Day Toggle Mode: Click any date in the blue range to OMIT or RESTORE it.'
+                                            : (activeTarget == 'start'
+                                                ? 'Tap any calendar date to change your START date.'
+                                                : 'Tap any calendar date to change your END date.'))),
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600,
+                                  color: activeTarget == 'toggle_days' ? Colors.amber.shade900 : const Color(0xFF1E40AF),
+                                ),
+                              ),
+                            ),
+                            if (hasRange && activeTarget != 'toggle_days')
+                              InkWell(
+                                onTap: () => setDlgState(() => activeTarget = 'toggle_days'),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                  decoration: BoxDecoration(
+                                    color: Colors.white,
+                                    borderRadius: BorderRadius.circular(4),
+                                    border: Border.all(color: const Color(0xFF93C5FD)),
+                                  ),
+                                  child: const Text('Omit Days', style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Color(0xFF1E40AF))),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+
+                      // Month Navigation Bar
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          IconButton(
+                            icon: const Icon(Icons.chevron_left_rounded, size: 24),
+                            onPressed: () {
+                              setDlgState(() {
+                                displayedMonth = DateTime(displayedMonth.year, displayedMonth.month - 1, 1);
+                              });
+                            },
+                          ),
+                          Row(
+                            children: [
+                              Text(
+                                '${kMonths[displayedMonth.month - 1]} ${displayedMonth.year}',
+                                style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: Color(0xFF0F172A)),
+                              ),
+                              const SizedBox(width: 8),
+                              InkWell(
+                                onTap: () {
+                                  setDlgState(() {
+                                    final now = DateTime.now();
+                                    displayedMonth = DateTime(now.year, now.month, 1);
+                                  });
+                                },
+                                borderRadius: BorderRadius.circular(4),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                  decoration: BoxDecoration(
+                                    color: Colors.grey.shade100,
+                                    borderRadius: BorderRadius.circular(4),
+                                    border: Border.all(color: Colors.grey.shade300),
+                                  ),
+                                  child: const Text('This Month', style: TextStyle(fontSize: 10, color: Colors.blueGrey)),
+                                ),
+                              ),
+                            ],
+                          ),
+                          IconButton(
+                            icon: const Icon(Icons.chevron_right_rounded, size: 24),
+                            onPressed: () {
+                              setDlgState(() {
+                                displayedMonth = DateTime(displayedMonth.year, displayedMonth.month + 1, 1);
+                              });
+                            },
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+
+                      // Weekday Headers (S M T W T F S)
+                      Row(
+                        children: const [
+                          Expanded(child: Center(child: Text('S', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.blueGrey)))),
+                          Expanded(child: Center(child: Text('M', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.blueGrey)))),
+                          Expanded(child: Center(child: Text('T', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.blueGrey)))),
+                          Expanded(child: Center(child: Text('W', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.blueGrey)))),
+                          Expanded(child: Center(child: Text('T', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.blueGrey)))),
+                          Expanded(child: Center(child: Text('F', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.blueGrey)))),
+                          Expanded(child: Center(child: Text('S', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.blueGrey)))),
+                        ],
+                      ),
+                      const SizedBox(height: 4),
+
+                      // Month Days Grid (Rows of 7)
+                      Column(
+                        children: List.generate(numRows, (rowIdx) {
+                          return Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 2),
+                            child: Row(
+                              children: List.generate(7, (colIdx) {
+                                final cellIndex = rowIdx * 7 + colIdx;
+                                final dayNum = cellIndex - firstWeekday + 1;
+
+                                if (dayNum < 1 || dayNum > daysInMonth) {
+                                  return const Expanded(child: SizedBox(height: 44));
+                                }
+
+                                final currentDay = DateTime(displayedMonth.year, displayedMonth.month, dayNum);
+                                final dateKey = '${currentDay.year}-${currentDay.month.toString().padLeft(2, '0')}-${currentDay.day.toString().padLeft(2, '0')}';
+                                final daySessions = sessionsByDateKey[dateKey] ?? [];
+                                final bool hasSessions = daySessions.isNotEmpty;
+
+                                final bool isStart = tempStart != null &&
+                                    currentDay.year == tempStart!.year &&
+                                    currentDay.month == tempStart!.month &&
+                                    currentDay.day == tempStart!.day;
+                                final bool isEnd = tempEnd != null &&
+                                    currentDay.year == tempEnd!.year &&
+                                    currentDay.month == tempEnd!.month &&
+                                    currentDay.day == tempEnd!.day;
+                                final bool inRange = hasRange &&
+                                    !currentDay.isBefore(startDay!) &&
+                                    !currentDay.isAfter(endDay!);
+
+                                final bool isExcluded = inRange &&
+                                    (tempExcludedDates.contains(dateKey) ||
+                                        daySessions.any((s) => tempExcludedSessionIds.contains(s['id']?.toString() ?? '')));
+
+                                // Continuous Range Strip Background
+                                BoxDecoration? stripDecor;
+                                if (inRange) {
+                                  final bg = isExcluded ? const Color(0xFFFEE2E2) : const Color(0xFFDBEAFE);
+                                  if (isStart && isEnd) {
+                                    stripDecor = BoxDecoration(color: bg, borderRadius: BorderRadius.circular(22));
+                                  } else if (isStart || colIdx == 0) {
+                                    stripDecor = BoxDecoration(
+                                      color: bg,
+                                      borderRadius: const BorderRadius.horizontal(left: Radius.circular(22)),
+                                    );
+                                  } else if (isEnd || colIdx == 6) {
+                                    stripDecor = BoxDecoration(
+                                      color: bg,
+                                      borderRadius: const BorderRadius.horizontal(right: Radius.circular(22)),
+                                    );
+                                  } else {
+                                    stripDecor = BoxDecoration(color: bg);
+                                  }
+                                }
+
+                                return Expanded(
+                                  child: Container(
+                                    height: 44,
+                                    decoration: stripDecor,
+                                    child: InkWell(
+                                      borderRadius: BorderRadius.circular(22),
+                                      onTap: () {
+                                        setDlgState(() {
+                                          if (tempStart == null) {
+                                            tempStart = currentDay;
+                                            activeTarget = 'end';
+                                            return;
+                                          }
+                                          if (tempEnd == null) {
+                                            if (currentDay.isBefore(tempStart!)) {
+                                              tempStart = currentDay;
+                                              activeTarget = 'end';
+                                            } else {
+                                              tempEnd = currentDay;
+                                              activeTarget = 'toggle_days';
+                                            }
+                                            return;
+                                          }
+                                          if (activeTarget == 'start') {
+                                            if (currentDay.isAfter(tempEnd!)) {
+                                              tempStart = currentDay;
+                                              tempEnd = currentDay;
+                                              activeTarget = 'end';
+                                            } else {
+                                              tempStart = currentDay;
+                                              activeTarget = 'end';
+                                            }
+                                          } else if (activeTarget == 'end') {
+                                            if (currentDay.isBefore(tempStart!)) {
+                                              tempStart = currentDay;
+                                              activeTarget = 'end';
+                                            } else {
+                                              tempEnd = currentDay;
+                                              activeTarget = 'toggle_days';
+                                            }
+                                          } else {
+                                            // 'toggle_days' mode or tapping in-range date
+                                            if (inRange) {
+                                              if (isExcluded) {
+                                                tempExcludedDates.remove(dateKey);
+                                                for (final s in daySessions) {
+                                                  final sId = s['id']?.toString() ?? '';
+                                                  tempExcludedSessionIds.remove(sId);
+                                                }
+                                              } else {
+                                                tempExcludedDates.add(dateKey);
+                                                for (final s in daySessions) {
+                                                  final sId = s['id']?.toString() ?? '';
+                                                  tempExcludedSessionIds.add(sId);
+                                                }
+                                              }
+                                            } else {
+                                              // Outside range clicked
+                                              if (currentDay.isBefore(tempStart!)) {
+                                                tempStart = currentDay;
+                                              } else if (currentDay.isAfter(tempEnd!)) {
+                                                tempEnd = currentDay;
+                                              }
+                                            }
+                                          }
+                                        });
+                                      },
+                                      child: Center(
+                                        child: (isStart || isEnd)
+                                            ? Container(
+                                                width: 36,
+                                                height: 36,
+                                                decoration: const BoxDecoration(
+                                                  color: Color(0xFF1E40AF),
+                                                  shape: BoxShape.circle,
+                                                ),
+                                                child: Column(
+                                                  mainAxisAlignment: MainAxisAlignment.center,
+                                                  children: [
+                                                    Text(
+                                                      '$dayNum',
+                                                      style: const TextStyle(
+                                                        fontSize: 12,
+                                                        fontWeight: FontWeight.bold,
+                                                        color: Colors.white,
+                                                      ),
+                                                    ),
+                                                    if (hasSessions)
+                                                      Container(
+                                                        width: 4,
+                                                        height: 4,
+                                                        decoration: const BoxDecoration(
+                                                          color: Colors.amberAccent,
+                                                          shape: BoxShape.circle,
+                                                        ),
+                                                      ),
+                                                  ],
+                                                ),
+                                              )
+                                            : Column(
+                                                mainAxisAlignment: MainAxisAlignment.center,
+                                                children: [
+                                                  Text(
+                                                    '$dayNum',
+                                                    style: TextStyle(
+                                                      fontSize: 12,
+                                                      fontWeight: inRange ? FontWeight.bold : FontWeight.normal,
+                                                      color: isExcluded
+                                                          ? Colors.red.shade900
+                                                          : (inRange
+                                                              ? const Color(0xFF1E3A8A)
+                                                              : Colors.blueGrey.shade800),
+                                                      decoration: isExcluded ? TextDecoration.lineThrough : null,
+                                                      decorationColor: Colors.red.shade900,
+                                                      decorationThickness: 2,
+                                                    ),
+                                                  ),
+                                                  if (isExcluded)
+                                                    const Text('✕', style: TextStyle(fontSize: 8, color: Colors.red, fontWeight: FontWeight.bold))
+                                                  else if (hasSessions)
+                                                    Row(
+                                                      mainAxisSize: MainAxisSize.min,
+                                                      children: [
+                                                        Container(
+                                                          width: 4,
+                                                          height: 4,
+                                                          decoration: BoxDecoration(
+                                                            color: inRange ? const Color(0xFF1E40AF) : Colors.blueGrey,
+                                                            shape: BoxShape.circle,
+                                                          ),
+                                                        ),
+                                                        if (daySessions.length > 1) ...[
+                                                          const SizedBox(width: 2),
+                                                          Text(
+                                                            '${daySessions.length}',
+                                                            style: TextStyle(
+                                                              fontSize: 8,
+                                                              fontWeight: FontWeight.bold,
+                                                              color: inRange ? const Color(0xFF1E40AF) : Colors.blueGrey,
+                                                            ),
+                                                          ),
+                                                        ],
+                                                      ],
+                                                    )
+                                                  else
+                                                    const SizedBox(height: 4),
+                                                ],
+                                              ),
+                                      ),
+                                    ),
+                                  ),
+                                );
+                              }),
+                            ),
+                          );
+                        }),
+                      ),
+                      const SizedBox(height: 12),
+
+                      // Quick Exclusion Filter Presets inside Dialog
+                      if (hasRange)
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            const Text('Filters:', style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.blueGrey)),
+                            _buildPresetChip('Include All In Range', () {
+                              setDlgState(() {
+                                tempExcludedDates.clear();
+                                tempExcludedSessionIds.clear();
+                              });
+                            }),
+                            _buildPresetChip('Only Days with Sessions', () {
+                              setDlgState(() {
+                                tempExcludedDates.clear();
+                                tempExcludedSessionIds.clear();
+                                // Exclude any day in range that has 0 sessions
+                                var curr = startDay!;
+                                while (!curr.isAfter(endDay!)) {
+                                  final k = '${curr.year}-${curr.month.toString().padLeft(2, '0')}-${curr.day.toString().padLeft(2, '0')}';
+                                  if (!sessionsByDateKey.containsKey(k) || sessionsByDateKey[k]!.isEmpty) {
+                                    tempExcludedDates.add(k);
+                                  }
+                                  curr = curr.add(const Duration(days: 1));
+                                }
+                              });
+                            }),
+                            _buildPresetChip('Exclude Weekends', () {
+                              setDlgState(() {
+                                var curr = startDay!;
+                                while (!curr.isAfter(endDay!)) {
+                                  if (curr.weekday == DateTime.saturday || curr.weekday == DateTime.sunday) {
+                                    final k = '${curr.year}-${curr.month.toString().padLeft(2, '0')}-${curr.day.toString().padLeft(2, '0')}';
+                                    tempExcludedDates.add(k);
+                                    for (final s in sessionsByDateKey[k] ?? []) {
+                                      final sId = s['id']?.toString() ?? '';
+                                      if (sId.isNotEmpty) tempExcludedSessionIds.add(sId);
+                                    }
+                                  }
+                                  curr = curr.add(const Duration(days: 1));
+                                }
+                              });
+                            }),
+                          ],
+                        ),
+                      const SizedBox(height: 14),
+                      const Divider(height: 1),
+                      const SizedBox(height: 12),
+
+                      // Footer Actions
+                      Row(
+                        children: [
+                          TextButton(
+                            onPressed: () {
+                              setDlgState(() {
+                                tempStart = null;
+                                tempEnd = null;
+                                tempExcludedDates.clear();
+                                tempExcludedSessionIds.clear();
+                                activeTarget = 'start';
+                              });
+                            },
+                            child: const Text('Reset', style: TextStyle(color: Colors.blueGrey, fontWeight: FontWeight.bold)),
+                          ),
+                          const Spacer(),
+                          // Live Counter Badge
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                            decoration: BoxDecoration(
+                              color: !hasRange
+                                  ? Colors.grey.shade100
+                                  : (excludedSessionsCount > 0 ? Colors.amber.shade50 : const Color(0xFFEFF6FF)),
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: Text(
+                              !hasRange
+                                  ? 'Nothing selected'
+                                  : (excludedSessionsCount > 0
+                                      ? '$includedSessionsCount / $totalSessionsInRange sessions ($excludedSessionsCount omitted)'
+                                      : '$includedSessionsCount sessions active'),
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.bold,
+                                color: !hasRange
+                                    ? Colors.blueGrey
+                                    : (excludedSessionsCount > 0 ? Colors.amber.shade900 : const Color(0xFF1E40AF)),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          ElevatedButton.icon(
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: const Color(0xFF1E40AF),
+                              foregroundColor: Colors.white,
+                              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                            ),
+                            icon: const Icon(Icons.check_rounded, size: 16),
+                            label: const Text('Done', style: TextStyle(fontWeight: FontWeight.bold)),
+                            onPressed: () {
+                              if (tempStart == null || tempEnd == null) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(
+                                    content: Text('Please select both Start Date and End Date'),
+                                    backgroundColor: Colors.red,
+                                  ),
+                                );
+                                return;
+                              }
+                              updateParentState(() {
+                                _downloadStartDate = tempStart;
+                                _downloadEndDate = tempEnd;
+                                _downloadExcludedDates = tempExcludedDates;
+                                _downloadExcludedSessionIds = tempExcludedSessionIds;
+                              });
+                              Navigator.pop(ctx);
+                            },
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          );
+        },
+      ),
     );
   }
 }

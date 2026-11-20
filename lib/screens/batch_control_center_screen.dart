@@ -94,6 +94,13 @@ String _formatDate(DateTime? dt) {
   return '${dt.day} ${kMonthsShort[dt.month - 1]} ${dt.year}';
 }
 
+String _formatDateWithDay(DateTime? dt) {
+  if (dt == null) return 'Not set';
+  const weekdayNames = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+  final wd = weekdayNames[dt.weekday - 1];
+  return '$wd, ${dt.day} ${kMonthsShort[dt.month - 1]} ${dt.year}';
+}
+
 String _formatDateString(String? str) {
   if (str == null || str.isEmpty) return 'Not set';
   final parsed = DateTime.tryParse(str);
@@ -741,6 +748,13 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
 
   DateTime? _downloadStartDate;
   DateTime? _downloadEndDate;
+  Set<String>? _downloadExcludedDatesInternal;
+  Set<String> get _downloadExcludedDates => _downloadExcludedDatesInternal ??= {};
+  set _downloadExcludedDates(Set<String> val) => _downloadExcludedDatesInternal = val;
+
+  Set<String>? _downloadExcludedSessionIdsInternal;
+  Set<String> get _downloadExcludedSessionIds => _downloadExcludedSessionIdsInternal ??= {};
+  set _downloadExcludedSessionIds(Set<String> val) => _downloadExcludedSessionIdsInternal = val;
   String? _downloadSearchQueryInternal;
   String get _downloadSearchQuery => _downloadSearchQueryInternal ??= '';
   set _downloadSearchQuery(String val) => _downloadSearchQueryInternal = val;
