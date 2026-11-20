@@ -452,70 +452,25 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
                       ),
                     ),
                   ),
-                  const SizedBox(height: 12),
-                  // Quick Preset Chips + Reset Exclusions Chip
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 6,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [
-                      const Text('Quick Presets:', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.blueGrey)),
-                      _buildPresetChip('Full Batch Term', () {
-                        final sStr = widget.batch['term_start_date']?.toString() ?? widget.batch['start_date']?.toString();
-                        final eStr = widget.batch['term_end_date']?.toString() ?? widget.batch['end_date']?.toString();
+                  if (excludedSessionsCount > 0 || excludedDatesCount > 0) ...[
+                    const SizedBox(height: 10),
+                    ActionChip(
+                      avatar: const Icon(Icons.refresh_rounded, size: 14, color: Color(0xFFB45309)),
+                      label: Text(
+                        'Restore ${excludedSessionsCount > 0 ? "$excludedSessionsCount Omitted Sessions" : "$excludedDatesCount Omitted Days"}',
+                        style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFFB45309)),
+                      ),
+                      backgroundColor: Colors.amber.shade50,
+                      side: BorderSide(color: Colors.amber.shade300),
+                      onPressed: () {
                         updateState(() {
-                          _downloadStartDate = sStr != null ? DateTime.tryParse(sStr) : null;
-                          _downloadEndDate = eStr != null ? DateTime.tryParse(eStr) : null;
                           _downloadExcludedDates.clear();
                           _downloadExcludedSessionIds.clear();
                         });
-                      }),
-                      _buildPresetChip('This Month', () {
-                        final now = DateTime.now();
-                        updateState(() {
-                          _downloadStartDate = DateTime(now.year, now.month, 1);
-                          _downloadEndDate = DateTime(now.year, now.month + 1, 0);
-                          _downloadExcludedDates.clear();
-                          _downloadExcludedSessionIds.clear();
-                        });
-                      }),
-                      _buildPresetChip('Next 3 Months', () {
-                        final now = DateTime.now();
-                        updateState(() {
-                          _downloadStartDate = DateTime(now.year, now.month, 1);
-                          _downloadEndDate = DateTime(now.year, now.month + 3, 0);
-                          _downloadExcludedDates.clear();
-                          _downloadExcludedSessionIds.clear();
-                        });
-                      }),
-                      _buildPresetChip('Last 30 Days', () {
-                        final now = DateTime.now();
-                        updateState(() {
-                          _downloadStartDate = now.subtract(const Duration(days: 30));
-                          _downloadEndDate = now;
-                          _downloadExcludedDates.clear();
-                          _downloadExcludedSessionIds.clear();
-                        });
-                      }),
-                      if (excludedSessionsCount > 0 || excludedDatesCount > 0)
-                        ActionChip(
-                          avatar: const Icon(Icons.refresh_rounded, size: 14, color: Color(0xFFB45309)),
-                          label: Text(
-                            'Restore ${excludedSessionsCount > 0 ? "$excludedSessionsCount Omitted Sessions" : "$excludedDatesCount Omitted Days"}',
-                            style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFFB45309)),
-                          ),
-                          backgroundColor: Colors.amber.shade50,
-                          side: BorderSide(color: Colors.amber.shade300),
-                          onPressed: () {
-                            updateState(() {
-                              _downloadExcludedDates.clear();
-                              _downloadExcludedSessionIds.clear();
-                            });
-                          },
-                        ),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
+                      },
+                    ),
+                  ],
+                  const SizedBox(height: 14),
                   const Divider(height: 1),
                   const SizedBox(height: 10),
 
