@@ -1737,12 +1737,13 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
                                   if (ctx.mounted) Navigator.pop(ctx, true);
                                   if (mounted) {
                                     await _fetchBatchData();
+                                    if (!mounted) return;
                                     final createdOnDate = _sessions.where((s) => s['session_date']?.toString() == fDate).toList();
                                     if (createdOnDate.isNotEmpty) _selectSession(createdOnDate.first);
                                     setState(() => _activeCard = 0);
                                     ScaffoldMessenger.of(context).showSnackBar(
                                       SnackBar(
-                                        content: Text('Created all $dailyCount class sessions for $fDate!'),
+                                        content: Text('Created all $dailyCount class sessions for $fDate.'),
                                         backgroundColor: const Color(0xFF15803D),
                                       ),
                                     );
@@ -2004,6 +2005,7 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
 
         if (mounted) {
           await _fetchBatchData();
+          if (!mounted) return;
           if (_selectedSession?['id'] == id) {
             _selectedSession = _sessions.isNotEmpty ? _sessions.first : null;
           }
@@ -2187,164 +2189,267 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
     DateTime startDate = (startStr != null ? DateTime.tryParse(startStr) : null) ?? DateTime(now.year, now.month, now.day);
     DateTime endDate = (endStr != null ? DateTime.tryParse(endStr) : null) ?? DateTime(startDate.year + 1, startDate.month, startDate.day);
 
+    // Compute minimum allowed end date based on active student fee plans and sessions
+    DateTime? minAllowedEndDate;
+    String? maxStudentName;
+
+    for (final f in _feeRecords) {
+      final eStr = f['end_date']?.toString();
+      if (eStr != null) {
+        final eDt = DateTime.tryParse(eStr);
+        if (eDt != null) {
+          final midnight = DateTime(eDt.year, eDt.month, eDt.day);
+          if (minAllowedEndDate == null || midnight.isAfter(minAllowedEndDate)) {
+            minAllowedEndDate = midnight;
+            final sId = f['student_id']?.toString();
+            final s = _students.firstWhere(
+              (stu) => stu['id']?.toString() == sId,
+              orElse: () => <String, dynamic>{},
+            );
+            maxStudentName = (s['full_name'] ?? s['name'] ?? 'Enrolled student').toString();
+          }
+        }
+      }
+    }
+
+    for (final sess in _sessions) {
+      final sDateStr = sess['session_date']?.toString();
+      if (sDateStr != null) {
+        final sDt = DateTime.tryParse(sDateStr);
+        if (sDt != null) {
+          final midnight = DateTime(sDt.year, sDt.month, sDt.day);
+          if (minAllowedEndDate == null || midnight.isAfter(minAllowedEndDate)) {
+            minAllowedEndDate = midnight;
+            maxStudentName = 'Scheduled class session';
+          }
+        }
+      }
+    }
+
     showDialog(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) => AlertDialog(
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-          title: const Row(
-            children: [
-              Icon(Icons.edit_calendar_rounded, color: Color(0xFF1E40AF)),
-              SizedBox(width: 8),
-              Text('Edit Batch Term / Validity'),
-            ],
-          ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'Set the start and end dates for "${widget.batch['name']}". This benchmarks student attendance percentages over the complete term.',
-                style: const TextStyle(fontSize: 13, color: Colors.black87),
-              ),
-              const SizedBox(height: 16),
-              Row(
-                children: [
-                  Expanded(
-                    child: OutlinedButton.icon(
-                      style: OutlinedButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-                        side: BorderSide(color: Colors.grey.shade400),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                      ),
-                      icon: const Icon(Icons.calendar_today_rounded, size: 16, color: Color(0xFF1E40AF)),
-                      label: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const Text('Start Date', style: TextStyle(fontSize: 10, color: Colors.grey)),
-                          Text(
-                            _formatDate(startDate),
-                            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.black87),
-                          ),
-                        ],
-                      ),
-                      onPressed: () async {
-                        final picked = await showDatePicker(
-                          context: ctx,
-                          initialDate: startDate,
-                          firstDate: DateTime(2020),
-                          lastDate: DateTime(2040),
-                        );
-                        if (picked != null) {
-                          setDialogState(() {
-                            startDate = picked;
-                            if (endDate.isBefore(startDate)) {
-                              endDate = DateTime(startDate.year + 1, startDate.month, startDate.day);
-                            }
-                          });
-                        }
-                      },
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  const Icon(Icons.arrow_forward_rounded, size: 14, color: Colors.blueGrey),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: OutlinedButton.icon(
-                      style: OutlinedButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-                        side: BorderSide(color: Colors.grey.shade400),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                      ),
-                      icon: const Icon(Icons.event_available_rounded, size: 16, color: Color(0xFF1E40AF)),
-                      label: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const Text('End Date', style: TextStyle(fontSize: 10, color: Colors.grey)),
-                          Text(
-                            _formatDate(endDate),
-                            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.black87),
-                          ),
-                        ],
-                      ),
-                      onPressed: () async {
-                        final picked = await showDatePicker(
-                          context: ctx,
-                          initialDate: endDate.isAfter(startDate) ? endDate : startDate,
-                          firstDate: startDate,
-                          lastDate: DateTime(2045),
-                        );
-                        if (picked != null) {
-                          setDialogState(() => endDate = picked);
-                        }
-                      },
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              Container(
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFEFF6FF),
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: const Color(0xFFBFDBFE)),
+        builder: (ctx, setDialogState) {
+          final isBlocked = minAllowedEndDate != null && endDate.isBefore(minAllowedEndDate);
+
+          return AlertDialog(
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            title: const Row(
+              children: [
+                Icon(Icons.edit_calendar_rounded, color: Color(0xFF1E40AF)),
+                SizedBox(width: 8),
+                Text('Edit Batch Term / Validity'),
+              ],
+            ),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Set the start and end dates for "${widget.batch['name']}". This benchmarks student attendance percentages over the complete term.',
+                  style: const TextStyle(fontSize: 13, color: Colors.black87),
                 ),
-                child: Row(
+                const SizedBox(height: 16),
+                Row(
                   children: [
-                    const Icon(Icons.hourglass_top_rounded, size: 16, color: Color(0xFF1E40AF)),
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                          side: BorderSide(color: Colors.grey.shade400),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                        ),
+                        icon: const Icon(Icons.calendar_today_rounded, size: 16, color: Color(0xFF1E40AF)),
+                        label: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text('Start Date', style: TextStyle(fontSize: 10, color: Colors.grey)),
+                            Text(
+                              _formatDate(startDate),
+                              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.black87),
+                            ),
+                          ],
+                        ),
+                        onPressed: () async {
+                          final picked = await showDatePicker(
+                            context: ctx,
+                            initialDate: startDate,
+                            firstDate: DateTime(2020),
+                            lastDate: DateTime(2040),
+                          );
+                          if (picked != null) {
+                            setDialogState(() {
+                              startDate = picked;
+                              if (endDate.isBefore(startDate)) {
+                                endDate = DateTime(startDate.year + 1, startDate.month, startDate.day);
+                              }
+                            });
+                          }
+                        },
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    const Icon(Icons.arrow_forward_rounded, size: 14, color: Colors.blueGrey),
                     const SizedBox(width: 8),
                     Expanded(
-                      child: Text(
-                        'Total Term: ${_formatDurationSpan(startDate, endDate)} • ${_calculateRemainingTimeDetailed(now, endDate)}',
-                        style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF1E40AF)),
+                      child: OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                          side: BorderSide(
+                            color: isBlocked ? Colors.red.shade400 : Colors.grey.shade400,
+                            width: isBlocked ? 1.5 : 1.0,
+                          ),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                        ),
+                        icon: Icon(
+                          Icons.event_available_rounded,
+                          size: 16,
+                          color: isBlocked ? Colors.red : const Color(0xFF1E40AF),
+                        ),
+                        label: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text('End Date', style: TextStyle(fontSize: 10, color: Colors.grey)),
+                            Text(
+                              _formatDate(endDate),
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.bold,
+                                color: isBlocked ? Colors.red.shade900 : Colors.black87,
+                              ),
+                            ),
+                          ],
+                        ),
+                        onPressed: () async {
+                          final pickerFirstDate = (minAllowedEndDate != null && minAllowedEndDate.isAfter(startDate))
+                              ? minAllowedEndDate
+                              : startDate;
+                          final picked = await showDatePicker(
+                            context: ctx,
+                            initialDate: endDate.isAfter(pickerFirstDate) ? endDate : pickerFirstDate,
+                            firstDate: pickerFirstDate,
+                            lastDate: DateTime(2045),
+                          );
+                          if (picked != null) {
+                            setDialogState(() => endDate = picked);
+                          }
+                        },
                       ),
                     ),
                   ],
                 ),
+                if (isBlocked) ...[
+                  const SizedBox(height: 10),
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: Colors.red.shade50,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: Colors.red.shade200),
+                    ),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Icon(Icons.warning_amber_rounded, size: 18, color: Colors.red),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'Cannot reduce batch end date to ${_formatDate(endDate)}. Student "$maxStudentName" has an active plan enrolled until ${_formatDate(minAllowedEndDate)}.',
+                            style: const TextStyle(fontSize: 11, color: Colors.red, fontWeight: FontWeight.w600, height: 1.35),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ] else if (minAllowedEndDate != null) ...[
+                  const SizedBox(height: 10),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFF1F5F9),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: Colors.blueGrey.shade200),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.shield_outlined, size: 15, color: Color(0xFF1E40AF)),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            'Minimum allowed end date: ${_formatDate(minAllowedEndDate)} ($maxStudentName enrolled up to this date)',
+                            style: const TextStyle(fontSize: 11, color: Color(0xFF1E293B), fontWeight: FontWeight.w500),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 12),
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFEFF6FF),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: const Color(0xFFBFDBFE)),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.hourglass_top_rounded, size: 16, color: Color(0xFF1E40AF)),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Total Term: ${_formatDurationSpan(startDate, endDate)} • ${_calculateRemainingTimeDetailed(now, endDate)}',
+                          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF1E40AF)),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+              ElevatedButton(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: isBlocked ? Colors.grey : const Color(0xFF1E40AF),
+                  foregroundColor: Colors.white,
+                ),
+                onPressed: isBlocked
+                    ? null
+                    : () async {
+                        final startStr = '${startDate.year.toString().padLeft(4, '0')}-${startDate.month.toString().padLeft(2, '0')}-${startDate.day.toString().padLeft(2, '0')}';
+                        final endStr = '${endDate.year.toString().padLeft(4, '0')}-${endDate.month.toString().padLeft(2, '0')}-${endDate.day.toString().padLeft(2, '0')}';
+
+                        Navigator.pop(ctx);
+                        try {
+                          await supabase.from('batches').update({
+                            'start_date': startStr,
+                            'end_date': endStr,
+                          }).eq('id', widget.batch['id']);
+
+                          updateState(() {
+                            widget.batch['start_date'] = startStr;
+                            widget.batch['end_date'] = endStr;
+                          });
+
+                          if (mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(content: Text('Batch term updated: ${_formatDate(startDate)} to ${_formatDate(endDate)}.')),
+                            );
+                          }
+                        } catch (e) {
+                          if (mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(content: Text('Failed to update batch term: $e'), backgroundColor: Colors.red),
+                            );
+                          }
+                        }
+                      },
+                child: const Text('Save Term'),
               ),
             ],
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-            ElevatedButton(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFF1E40AF),
-                foregroundColor: Colors.white,
-              ),
-              onPressed: () async {
-                final startStr = '${startDate.year.toString().padLeft(4, '0')}-${startDate.month.toString().padLeft(2, '0')}-${startDate.day.toString().padLeft(2, '0')}';
-                final endStr = '${endDate.year.toString().padLeft(4, '0')}-${endDate.month.toString().padLeft(2, '0')}-${endDate.day.toString().padLeft(2, '0')}';
-
-                Navigator.pop(ctx);
-                try {
-                  await supabase.from('batches').update({
-                    'start_date': startStr,
-                    'end_date': endStr,
-                  }).eq('id', widget.batch['id']);
-
-                  updateState(() {
-                    widget.batch['start_date'] = startStr;
-                    widget.batch['end_date'] = endStr;
-                  });
-
-                  if (mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(content: Text('Batch term updated: ${_formatDate(startDate)} to ${_formatDate(endDate)}! 📅')),
-                    );
-                  }
-                } catch (e) {
-                  if (mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(content: Text('Failed to update batch term: $e'), backgroundColor: Colors.red),
-                    );
-                  }
-                }
-              },
-              child: const Text('Save Term'),
-            ),
-          ],
-        ),
+          );
+        },
       ),
     );
   }

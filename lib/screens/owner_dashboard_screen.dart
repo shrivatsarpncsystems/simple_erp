@@ -149,7 +149,7 @@ class _OwnerDashboardScreenState extends State<OwnerDashboardScreen> {
   }
 
   // Dialog to create or edit a batch with multi-select Days & Time Picker (no forced cap 30)
-  void _showBatchDialog(String batchLabel, {Map<String, dynamic>? batch}) {
+  void _showBatchDialog(String batchLabel, {Map<String, dynamic>? batch}) async {
     final isEditing = batch != null;
     final nameController = TextEditingController(text: batch?['name'] ?? '');
     final capacityController = TextEditingController(
@@ -164,6 +164,46 @@ class _OwnerDashboardScreenState extends State<OwnerDashboardScreen> {
     DateTime endDate = (isEditing && batch['end_date'] != null)
         ? (DateTime.tryParse(batch['end_date'].toString()) ?? DateTime(startDate.year + 1, startDate.month, startDate.day))
         : DateTime(startDate.year + 1, startDate.month, startDate.day);
+
+    DateTime? minAllowedEndDate;
+    String? maxStudentName;
+
+    if (isEditing) {
+      try {
+        final feeRes = await supabase
+            .from('batch_fee_records')
+            .select('end_date, student_id')
+            .eq('batch_id', batch['id']);
+        final List feeList = feeRes as List;
+        if (feeList.isNotEmpty) {
+          final studentIds = feeList.map((f) => f['student_id']).where((id) => id != null).toSet().toList();
+          if (studentIds.isNotEmpty) {
+            final studentsRes = await supabase
+                .from('students')
+                .select('id, full_name')
+                .inFilter('id', studentIds);
+            final studentNameMap = {
+              for (final s in (studentsRes as List)) s['id'].toString(): s['full_name']?.toString() ?? 'Student'
+            };
+            for (final f in feeList) {
+              final endStr = f['end_date']?.toString();
+              if (endStr != null) {
+                final dt = DateTime.tryParse(endStr);
+                if (dt != null) {
+                  final midnight = DateTime(dt.year, dt.month, dt.day);
+                  if (minAllowedEndDate == null || midnight.isAfter(minAllowedEndDate)) {
+                    minAllowedEndDate = midnight;
+                    maxStudentName = studentNameMap[f['student_id']?.toString()] ?? 'Enrolled student';
+                  }
+                }
+              }
+            }
+          }
+        }
+      } catch (_) {}
+    }
+
+    if (!mounted) return;
 
     // Parse existing days or default to Mon, Wed, Fri
     final Set<String> allDays = {'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'};
@@ -195,7 +235,10 @@ class _OwnerDashboardScreenState extends State<OwnerDashboardScreen> {
     showDialog(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) => AlertDialog(
+        builder: (ctx, setDialogState) {
+          final isBlocked = minAllowedEndDate != null && endDate.isBefore(minAllowedEndDate);
+
+          return AlertDialog(
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
           clipBehavior: Clip.antiAlias,
           titlePadding: const EdgeInsets.fromLTRB(24, 20, 24, 12),
@@ -403,25 +446,39 @@ class _OwnerDashboardScreenState extends State<OwnerDashboardScreen> {
                             style: OutlinedButton.styleFrom(
                               backgroundColor: Colors.white,
                               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-                              side: BorderSide(color: Colors.grey.shade300),
+                              side: BorderSide(
+                                color: isBlocked ? Colors.red.shade400 : Colors.grey.shade300,
+                                width: isBlocked ? 1.5 : 1.0,
+                              ),
                               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                             ),
-                            icon: const Icon(Icons.event_available_rounded, size: 16, color: Color(0xFF1E40AF)),
+                            icon: Icon(
+                              Icons.event_available_rounded,
+                              size: 16,
+                              color: isBlocked ? Colors.red : const Color(0xFF1E40AF),
+                            ),
                             label: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 const Text('End Date (1 Year)', style: TextStyle(fontSize: 10, color: Colors.grey)),
                                 Text(
                                   _formatDate(endDate),
-                                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.black87),
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.bold,
+                                    color: isBlocked ? Colors.red.shade900 : Colors.black87,
+                                  ),
                                 ),
                               ],
                             ),
                             onPressed: () async {
+                              final pickerFirstDate = (minAllowedEndDate != null && minAllowedEndDate.isAfter(startDate))
+                                  ? minAllowedEndDate
+                                  : startDate;
                               final picked = await showDatePicker(
                                 context: ctx,
-                                initialDate: endDate.isAfter(startDate) ? endDate : startDate,
-                                firstDate: startDate,
+                                initialDate: endDate.isAfter(pickerFirstDate) ? endDate : pickerFirstDate,
+                                firstDate: pickerFirstDate,
                                 lastDate: DateTime(2045),
                               );
                               if (picked != null) {
@@ -432,6 +489,52 @@ class _OwnerDashboardScreenState extends State<OwnerDashboardScreen> {
                         ),
                       ],
                     ),
+                    if (isBlocked) ...[
+                      const SizedBox(height: 10),
+                      Container(
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: Colors.red.shade50,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: Colors.red.shade200),
+                        ),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Icon(Icons.warning_amber_rounded, size: 18, color: Colors.red),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                'Cannot reduce batch end date to ${_formatDate(endDate)}. Student "$maxStudentName" has an active plan enrolled until ${_formatDate(minAllowedEndDate)}.',
+                                style: const TextStyle(fontSize: 11, color: Colors.red, fontWeight: FontWeight.w600, height: 1.35),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ] else if (minAllowedEndDate != null) ...[
+                      const SizedBox(height: 10),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFF1F5F9),
+                          borderRadius: BorderRadius.circular(6),
+                          border: Border.all(color: Colors.blueGrey.shade200),
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(Icons.shield_outlined, size: 15, color: Color(0xFF1E40AF)),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                'Minimum allowed end date: ${_formatDate(minAllowedEndDate)} ($maxStudentName enrolled up to this date)',
+                                style: const TextStyle(fontSize: 11, color: Color(0xFF1E293B), fontWeight: FontWeight.w500),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
                     const SizedBox(height: 8),
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
@@ -475,12 +578,14 @@ class _OwnerDashboardScreenState extends State<OwnerDashboardScreen> {
             TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
             ElevatedButton(
               style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFF1E40AF),
+                backgroundColor: isBlocked ? Colors.grey : const Color(0xFF1E40AF),
                 foregroundColor: Colors.white,
                 padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
               ),
-              onPressed: () async {
+              onPressed: isBlocked
+                  ? null
+                  : () async {
                 final name = nameController.text.trim();
                 if (name.isEmpty) return;
 
@@ -547,10 +652,11 @@ class _OwnerDashboardScreenState extends State<OwnerDashboardScreen> {
               child: Text(isEditing ? 'Save Changes' : 'Create $batchLabel'),
             ),
           ],
-        ),
-      ),
-    );
-  }
+        );
+      },
+    ),
+  );
+}
 
   // Dialog to edit organization name and auto-updating URL slug
   void _showEditOrganizationDialog() {
