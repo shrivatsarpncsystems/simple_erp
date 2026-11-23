@@ -42,6 +42,313 @@ class _LandingScreenState extends State<LandingScreen> {
     }
   }
 
+  // Dialog to edit organization name and auto-updating URL slug
+  void _showEditOrganizationDialog(Map<String, dynamic> org) {
+    final nameController = TextEditingController(text: org['name']?.toString() ?? '');
+    final slugController = TextEditingController(text: org['slug']?.toString() ?? '');
+    bool autoSyncSlug = true;
+    String? errorMessage;
+    bool isSaving = false;
+
+    String cleanSlug(String val) {
+      return val
+          .toLowerCase()
+          .trim()
+          .replaceAll(RegExp(r'[^a-z0-9]+'), '-')
+          .replaceAll(RegExp(r'^-+|-+$'), '');
+    }
+
+    showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          clipBehavior: Clip.antiAlias,
+          titlePadding: const EdgeInsets.fromLTRB(24, 20, 24, 12),
+          contentPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 0),
+          actionsPadding: const EdgeInsets.fromLTRB(24, 12, 24, 20),
+          title: Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(6),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFEFF6FF),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: const Icon(Icons.business_rounded, color: Color(0xFF1E40AF), size: 20),
+              ),
+              const SizedBox(width: 10),
+              const Expanded(
+                child: Text(
+                  'Edit Organization',
+                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18),
+                ),
+              ),
+            ],
+          ),
+          content: Container(
+            width: 480,
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.of(ctx).size.height * 0.65,
+            ),
+            decoration: BoxDecoration(
+              color: const Color(0xFFF8FAFC),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: Colors.blueGrey.shade100),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: Scrollbar(
+              thumbVisibility: true,
+              child: SingleChildScrollView(
+                clipBehavior: Clip.antiAlias,
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    // Organization Name
+                    const Text(
+                      'Organization Name:',
+                      style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13, color: Color(0xFF1E293B)),
+                    ),
+                    const SizedBox(height: 6),
+                    TextField(
+                      controller: nameController,
+                      decoration: const InputDecoration(
+                        hintText: 'e.g. Zenith Martial Arts, Apex Academy',
+                        border: OutlineInputBorder(),
+                        filled: true,
+                        fillColor: Colors.white,
+                        contentPadding: EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                      ),
+                      onChanged: (val) {
+                        setDialogState(() {
+                          errorMessage = null;
+                          if (autoSyncSlug) {
+                            slugController.text = cleanSlug(val);
+                          }
+                        });
+                      },
+                    ),
+                    const SizedBox(height: 18),
+
+                    // Organization URL Slug
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        const Text(
+                          'Shareable Portal URL (Slug):',
+                          style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13, color: Color(0xFF1E293B)),
+                        ),
+                        if (!autoSyncSlug)
+                          InkWell(
+                            onTap: () {
+                              setDialogState(() {
+                                autoSyncSlug = true;
+                                slugController.text = cleanSlug(nameController.text);
+                              });
+                            },
+                            child: const Text(
+                              'Auto-sync with Name',
+                              style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF1E40AF)),
+                            ),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    TextField(
+                      controller: slugController,
+                      decoration: const InputDecoration(
+                        prefixText: 'yourapp.com/',
+                        prefixStyle: TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF1E40AF)),
+                        hintText: 'zenith-martial-arts',
+                        border: OutlineInputBorder(),
+                        filled: true,
+                        fillColor: Colors.white,
+                        contentPadding: EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                      ),
+                      onChanged: (val) {
+                        setDialogState(() {
+                          errorMessage = null;
+                          autoSyncSlug = false;
+                        });
+                      },
+                    ),
+                    const SizedBox(height: 12),
+
+                    // Live Preview Banner
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFEFF6FF),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: const Color(0xFFBFDBFE)),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(Icons.link_rounded, size: 18, color: Color(0xFF1E40AF)),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Text(
+                                  'Live URL Preview',
+                                  style: TextStyle(fontSize: 10, color: Colors.blueGrey, fontWeight: FontWeight.w600),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  'yourapp.com/${cleanSlug(slugController.text)}',
+                                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF1E40AF)),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+
+                    // Warning / Note
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                      decoration: BoxDecoration(
+                        color: Colors.amber.shade50,
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(color: Colors.amber.shade200),
+                      ),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Icon(Icons.info_outline_rounded, size: 15, color: Colors.amber.shade900),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              'Changing the organization name will update the URL slug. Existing bookmarks and student links will automatically point to the updated URL.',
+                              style: TextStyle(fontSize: 11, color: Colors.amber.shade900, height: 1.35),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+
+                    if (errorMessage != null) ...[
+                      const SizedBox(height: 12),
+                      Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: Colors.red.shade50,
+                          borderRadius: BorderRadius.circular(6),
+                          border: Border.all(color: Colors.red.shade200),
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(Icons.error_outline_rounded, size: 16, color: Colors.red),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                errorMessage!,
+                                style: const TextStyle(fontSize: 12, color: Colors.red, fontWeight: FontWeight.w600),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: isSaving ? null : () => Navigator.pop(ctx),
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFF1E40AF),
+                foregroundColor: Colors.white,
+                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+              ),
+              onPressed: isSaving
+                  ? null
+                  : () async {
+                      final newName = nameController.text.trim();
+                      if (newName.isEmpty) {
+                        setDialogState(() => errorMessage = 'Please enter an organization name.');
+                        return;
+                      }
+
+                      var finalSlug = cleanSlug(slugController.text);
+                      if (finalSlug.isEmpty) {
+                        finalSlug = cleanSlug(newName);
+                      }
+                      if (finalSlug.isEmpty) {
+                        setDialogState(() => errorMessage = 'Please enter a valid URL slug.');
+                        return;
+                      }
+
+                      setDialogState(() {
+                        isSaving = true;
+                        errorMessage = null;
+                      });
+
+                      try {
+                        final existing = await supabase
+                            .from('organizations')
+                            .select('id')
+                            .eq('slug', finalSlug)
+                            .neq('id', org['id'])
+                            .maybeSingle();
+
+                        if (existing != null) {
+                          setDialogState(() {
+                            isSaving = false;
+                            errorMessage = 'The URL "yourapp.com/$finalSlug" is already taken. Please choose another.';
+                          });
+                          return;
+                        }
+
+                        await supabase.from('organizations').update({
+                          'name': newName,
+                          'slug': finalSlug,
+                        }).eq('id', org['id']);
+
+                        if (ctx.mounted) {
+                          Navigator.pop(ctx);
+                        }
+
+                        if (mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text('Updated organization "$newName" (yourapp.com/$finalSlug) successfully.'),
+                            ),
+                          );
+                          _fetchOrganizations();
+                        }
+                      } catch (e) {
+                        setDialogState(() {
+                          isSaving = false;
+                          errorMessage = 'Failed to update organization: $e';
+                        });
+                      }
+                    },
+              child: isSaving
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                    )
+                  : const Text('Save Changes'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -49,13 +356,15 @@ class _LandingScreenState extends State<LandingScreen> {
     return Scaffold(
       backgroundColor: const Color(0xFFF8FAFC),
       body: SafeArea(
-        child: Center(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.symmetric(horizontal: 24.0, vertical: 40.0),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 680),
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
+        child: ScrollConfiguration(
+          behavior: const _NoScrollbarBehavior(),
+          child: Center(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.symmetric(horizontal: 24.0, vertical: 40.0),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 680),
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
                 children: [
                   // App Badge
                   Container(
@@ -268,13 +577,24 @@ class _LandingScreenState extends State<LandingScreen> {
                             ),
                             title: Text(name, style: const TextStyle(fontWeight: FontWeight.bold)),
                             subtitle: Text('yourapp.com/$slug • Category: ${category.toUpperCase()}'),
-                            trailing: const Icon(Icons.arrow_forward_ios_rounded, size: 16),
+                            trailing: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                IconButton(
+                                  icon: const Icon(Icons.edit_outlined, size: 20, color: Color(0xFF1E40AF)),
+                                  tooltip: 'Edit Organization Name & URL',
+                                  onPressed: () => _showEditOrganizationDialog(org),
+                                ),
+                                const SizedBox(width: 4),
+                                const Icon(Icons.arrow_forward_ios_rounded, size: 16, color: Colors.grey),
+                              ],
+                            ),
                             onTap: () {
                               Navigator.of(context).push(
                                 MaterialPageRoute(
                                   builder: (context) => OwnerDashboardScreen(organization: org),
                                 ),
-                              );
+                              ).then((_) => _fetchOrganizations());
                             },
                           ),
                         );
@@ -286,6 +606,17 @@ class _LandingScreenState extends State<LandingScreen> {
           ),
         ),
       ),
-    );
+    ),
+  );
+}
+}
+
+// Custom ScrollBehavior to completely suppress the scrollbar
+class _NoScrollbarBehavior extends ScrollBehavior {
+  const _NoScrollbarBehavior();
+
+  @override
+  Widget buildScrollbar(BuildContext context, Widget child, ScrollableDetails details) {
+    return child;
   }
 }

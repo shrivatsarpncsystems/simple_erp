@@ -155,6 +155,56 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
     return 75; // Default 75%
   }
 
+  int get _dailySessionsCount {
+    final val = _attendanceConfig['daily_sessions_count'];
+    if (val is num && val.toInt() >= 1) return val.toInt();
+    return 1;
+  }
+
+  List<Map<String, dynamic>> get _dailySessionTemplates {
+    final raw = _attendanceConfig['daily_session_templates'];
+    if (raw is List) {
+      return List<Map<String, dynamic>>.from(raw.map((e) => Map<String, dynamic>.from(e is Map ? e : {})));
+    }
+    return [
+      {'slot': 1, 'name': 'Session #(auto)', 'duration': 60},
+    ];
+  }
+
+  List<Map<String, dynamic>> _getEffectiveDailySessionTemplates() {
+    final count = _dailySessionsCount;
+    final current = _dailySessionTemplates;
+    final List<Map<String, dynamic>> result = [];
+    for (int i = 0; i < count; i++) {
+      if (i < current.length) {
+        final item = Map<String, dynamic>.from(current[i]);
+        item['slot'] = i + 1;
+        if ((item['name'] ?? '').toString().trim().isEmpty) {
+          item['name'] = count == 1 ? 'Session #(auto)' : 'Session #${i + 1}';
+        }
+        final rawDur = item['duration'];
+        item['duration'] = (rawDur is num) ? rawDur.toInt() : 60;
+        result.add(item);
+      } else {
+        result.add({
+          'slot': i + 1,
+          'name': count == 1 ? 'Session #(auto)' : 'Session #${i + 1}',
+          'duration': 60,
+        });
+      }
+    }
+    return result;
+  }
+
+  final Map<int, TextEditingController> _slotNameControllers = {};
+  TextEditingController _getSlotNameController(int slot, String initialText) {
+    final existing = _slotNameControllers[slot];
+    if (existing != null) return existing;
+    final ctrl = TextEditingController(text: initialText);
+    _slotNameControllers[slot] = ctrl;
+    return ctrl;
+  }
+
   Map<String, dynamic>? _registrationConfigInternal;
   Map<String, dynamic> get _registrationConfig {
     if (_registrationConfigInternal != null) return _registrationConfigInternal!;
@@ -755,6 +805,7 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
   Set<String>? _downloadExcludedSessionIdsInternal;
   Set<String> get _downloadExcludedSessionIds => _downloadExcludedSessionIdsInternal ??= {};
   set _downloadExcludedSessionIds(Set<String> val) => _downloadExcludedSessionIdsInternal = val;
+  int? _downloadSelectedSlotFilter; // null = all slots, 1 = Slot 1, 2 = Slot 2...
   String? _downloadSearchQueryInternal;
   String get _downloadSearchQuery => _downloadSearchQueryInternal ??= '';
   set _downloadSearchQuery(String val) => _downloadSearchQueryInternal = val;
@@ -887,6 +938,10 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
   void dispose() {
     _onlineAttendanceTimer?.cancel();
     _studentSearchController.dispose();
+    for (final c in _slotNameControllers.values) {
+      c.dispose();
+    }
+    _slotNameControllers.clear();
     for (final c in _downloadChunkHorizontalControllers.values) {
       c.dispose();
     }
@@ -1134,8 +1189,8 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
           SnackBar(
             content: Text(
               updateBatchDefault
-                  ? 'Format updated for today\'s class & set as default for future sessions! ✅'
-                  : 'Format updated for this session! ✅',
+                  ? 'Format updated for today\'s class & set as default for future sessions.'
+                  : 'Format updated for this session.',
             ),
           ),
         );
@@ -1355,177 +1410,618 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
     }
   }
 
+  /// Evaluates dynamic tokens in session templates to produce the final session title.
+  /// Tokens supported:
+  /// - `#(auto)` / `(auto)`: Continuous overall batch session count (Session #1, Session #2...)
+  /// - `#(subject_auto)` / `(subject_auto)` / `#(subject_count)`: Subject-specific lecture counter (Science #1, Science #2, Maths #1...)
+  /// - `(day.sub)`: Main Day + Sub-sessions (4 on slot 1, 4.1 on slot 2, 4.2 on slot 3)
+  /// - `(day.sub0)`: Main Day + 0-based Sub (4 on slot 1, 4.0 on slot 2, 4.1 on slot 3)
+  /// - `(day).(slot)`: 4.1, 4.2...
+  /// - `(day).(slot0)`: 4.0, 4.1...
+  /// - `(day)`: Day integer alone (4)
+  String resolveSessionTitle({
+    required String template,
+    required int slot,
+    required DateTime date,
+  }) {
+    final fDate = _formatDate(date);
+    final uniqueDatesList = _sessions
+        .map((s) => s['session_date']?.toString())
+        .whereType<String>()
+        .toSet()
+        .toList()
+      ..sort();
+    int dayNumber = uniqueDatesList.indexOf(fDate) + 1;
+    if (dayNumber == 0) {
+      dayNumber = uniqueDatesList.length + 1;
+    }
+
+    final globalSessionNum = _sessions.length + 1;
+    final dailyCount = _dailySessionsCount;
+
+    // Subject/slot-specific session count (cleanly matches subject name or slot index):
+    final cleanSubject = template
+        .replaceAll(RegExp(r'#?\(auto\)|#?\{auto\}', caseSensitive: false), '')
+        .replaceAll(RegExp(r'#?\(subject_auto\)|#?\{subject_auto\}', caseSensitive: false), '')
+        .replaceAll(RegExp(r'#?\(subject_count\)|#?\{subject_count\}', caseSensitive: false), '')
+        .replaceAll(RegExp(r'#?\(sub_auto\)|#?\{sub_auto\}', caseSensitive: false), '')
+        .replaceAll(RegExp(r'\(day[^)]*\)|\{day[^}]*\}', caseSensitive: false), '')
+        .replaceAll(RegExp(r'\(slot[^)]*\)|\{slot[^}]*\}', caseSensitive: false), '')
+        .replaceAll('#', '')
+        .trim()
+        .toLowerCase();
+
+    final subjectCount = _sessions.where((s) {
+      final sSlot = (s['slot_index'] as num?)?.toInt() ?? 1;
+      final sTitle = (s['title'] ?? '').toString().trim().toLowerCase();
+      final sSlotName = (s['slot_name'] ?? '').toString().trim().toLowerCase();
+      if (cleanSubject.isNotEmpty && (sTitle.contains(cleanSubject) || sSlotName.contains(cleanSubject))) {
+        return true;
+      }
+      return sSlot == slot;
+    }).length + 1;
+
+    String title = template.trim();
+    if (title.isEmpty) {
+      return dailyCount > 1 ? 'Slot #$slot' : 'Session #$globalSessionNum';
+    }
+
+    // Sub-session numbering calculations:
+    // (day.sub): 4 on slot 1, 4.1 on slot 2, 4.2 on slot 3
+    final daySub = (slot == 1) ? '$dayNumber' : '$dayNumber.${slot - 1}';
+    // (day.sub0): 4 on slot 1, 4.0 on slot 2, 4.1 on slot 3, 4.2 on slot 4
+    final daySub0 = (slot == 1) ? '$dayNumber' : (slot == 2 ? '$dayNumber.0' : '$dayNumber.${slot - 2}');
+    final slotSub = (slot == 1) ? '' : '.${slot - 1}';
+    final slotSub0 = (slot == 1) ? '' : (slot == 2 ? '.0' : '.${slot - 2}');
+
+    // Replace day and slot placeholders anywhere in the template:
+    title = title
+        .replaceAll('(day.sub0)', daySub0)
+        .replaceAll('{day.sub0}', daySub0)
+        .replaceAll('(day.sub)', daySub)
+        .replaceAll('{day.sub}', daySub)
+        .replaceAll('(day).(slot0)', '$dayNumber.${slot - 1}')
+        .replaceAll('(day).(slot)', '$dayNumber.$slot')
+        .replaceAll('{day}.{slot0}', '$dayNumber.${slot - 1}')
+        .replaceAll('{day}.{slot}', '$dayNumber.$slot')
+        .replaceAll('(slot_sub0)', slotSub0)
+        .replaceAll('{slot_sub0}', slotSub0)
+        .replaceAll('(slot_sub)', slotSub)
+        .replaceAll('{slot_sub}', slotSub)
+        .replaceAll('(day)', '$dayNumber')
+        .replaceAll('{day}', '$dayNumber')
+        .replaceAll('(slot0)', '${slot - 1}')
+        .replaceAll('(slot)', '$slot')
+        .replaceAll('{slot0}', '${slot - 1}')
+        .replaceAll('{slot}', '$slot');
+
+    // Replace subject-specific counter tokens (distinct from main batch auto counter):
+    title = title
+        .replaceAll('#(subject_auto)', '#$subjectCount')
+        .replaceAll('(subject_auto)', '$subjectCount')
+        .replaceAll('#{subject_auto}', '#$subjectCount')
+        .replaceAll('{subject_auto}', '$subjectCount')
+        .replaceAll('#(subject_count)', '#$subjectCount')
+        .replaceAll('(subject_count)', '$subjectCount')
+        .replaceAll('#{subject_count}', '#$subjectCount')
+        .replaceAll('{subject_count}', '$subjectCount')
+        .replaceAll('#(sub_auto)', '#$subjectCount')
+        .replaceAll('(sub_auto)', '$subjectCount')
+        .replaceAll('#{sub_auto}', '#$subjectCount')
+        .replaceAll('{sub_auto}', '$subjectCount');
+
+    // Replace main overall auto counter (always continuous session count for entire batch):
+    title = title
+        .replaceAll('#(auto)', '#$globalSessionNum')
+        .replaceAll('(auto)', '$globalSessionNum')
+        .replaceAll('#{auto}', '#$globalSessionNum')
+        .replaceAll('{auto}', '$globalSessionNum');
+
+    return title;
+  }
+
   // Create a new Class Session (inheriting configuration from previous session or batch defaults)
   Future<void> _createNewSession() async {
-    final defaultTitle = _sessions.isEmpty ? 'Session #1 - Foundation & Kata Drills' : 'Session #${_sessions.length + 1}';
-    final titleController = TextEditingController(text: defaultTitle);
-    final descController = TextEditingController();
-    int duration = 60;
-    DateTime selectedDate = DateTime.now();
-
-    // 1. Inherit format from previous class session if available, else batch default template
     final inheritedConfig = _getInheritedConfigForNewSession();
     final inheritedMode = (inheritedConfig['attendance_mode'] ?? 'physical').toString();
     final inheritedAttrs = List<String>.from(inheritedConfig['displayed_attributes'] ?? ['name', 'roll_number', 'phone']);
+    final dailyCount = _dailySessionsCount;
+    final templates = _getEffectiveDailySessionTemplates();
+
+    String formatDate(DateTime d) =>
+        '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+
+    List<Map<String, dynamic>> getExistingOnDate(DateTime d) {
+      final f = formatDate(d);
+      final list = _sessions.where((s) => s['session_date']?.toString() == f).toList();
+      list.sort((a, b) => ((a['slot_index'] as num?) ?? 1).compareTo((b['slot_index'] as num?) ?? 1));
+      return list;
+    }
+
+    int getNextSlot(DateTime d) {
+      return getExistingOnDate(d).length + 1;
+    }
+
+    String getDefaultTitleForSlot(int slot, DateTime date) {
+      if (slot <= templates.length) {
+        final tmplName = (templates[slot - 1]['name'] ?? '').toString().trim();
+        if (tmplName.isNotEmpty) {
+          return resolveSessionTitle(template: tmplName, slot: slot, date: date);
+        }
+      }
+      return resolveSessionTitle(
+        template: dailyCount > 1 ? 'Slot #$slot' : 'Session #(auto)',
+        slot: slot,
+        date: date,
+      );
+    }
+
+    int getDefaultDurationForSlot(int slot) {
+      if (slot <= templates.length) {
+        final dur = templates[slot - 1]['duration'];
+        if (dur is num && dur > 0) return dur.toInt();
+      }
+      return 60;
+    }
+
+    DateTime selectedDate = DateTime.now();
+    int nextSlot = getNextSlot(selectedDate);
+    String autoTitle = getDefaultTitleForSlot(nextSlot, selectedDate);
+    final titleController = TextEditingController(text: autoTitle);
+    final descController = TextEditingController();
+    int duration = getDefaultDurationForSlot(nextSlot);
+    bool isCustomTitle = false;
 
     final created = await showDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) => AlertDialog(
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-          title: const Row(
-            children: [
-              Icon(Icons.add_task_rounded, color: Color(0xFF1E40AF)),
-              SizedBox(width: 8),
-              Text('Start New Class Session'),
-            ],
-          ),
-          content: SingleChildScrollView(
-            child: SizedBox(
-              width: 440,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  TextField(
-                    controller: titleController,
-                    decoration: const InputDecoration(
-                      labelText: 'Session Title',
-                      hintText: 'e.g. Kata Drills, Physics Kinematics, or Untitled',
-                      border: OutlineInputBorder(),
-                    ),
-                  ),
-                  const SizedBox(height: 14),
-                  TextField(
-                    controller: descController,
-                    maxLines: 2,
-                    decoration: const InputDecoration(
-                      labelText: 'Session Description / Notes (Optional)',
-                      hintText: 'e.g. Covered Chapter 3 problem sets...',
-                      border: OutlineInputBorder(),
-                    ),
-                  ),
-                  const SizedBox(height: 14),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: OutlinedButton.icon(
-                          onPressed: () async {
-                            final picked = await showDatePicker(
-                              context: ctx,
-                              initialDate: selectedDate,
-                              firstDate: DateTime(2020),
-                              lastDate: DateTime(2035),
-                            );
-                            if (picked != null) {
-                              setDialogState(() => selectedDate = picked);
-                            }
-                          },
-                          icon: const Icon(Icons.calendar_today_rounded, size: 16),
-                          label: Text('${selectedDate.day} ${_monthsShort[selectedDate.month - 1]} ${selectedDate.year}'),
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      DropdownButton<int>(
-                        value: duration,
-                        items: const [
-                          DropdownMenuItem(value: 30, child: Text('30 mins')),
-                          DropdownMenuItem(value: 45, child: Text('45 mins')),
-                          DropdownMenuItem(value: 60, child: Text('60 mins')),
-                          DropdownMenuItem(value: 90, child: Text('90 mins')),
-                          DropdownMenuItem(value: 120, child: Text('120 mins')),
-                        ],
-                        onChanged: (val) => setDialogState(() => duration = val!),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 16),
+        builder: (ctx, setDialogState) {
+          final existingOnDate = getExistingOnDate(selectedDate);
+          final isExceeding = existingOnDate.length >= dailyCount;
+          final currentSlot = existingOnDate.length + 1;
+          final slotTemplateName = (currentSlot <= templates.length) ? templates[currentSlot - 1]['name'] : null;
 
-                  // Informational preview of inherited session format
-                  Container(
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFEFF6FF),
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: const Color(0xFFBFDBFE)),
+          return AlertDialog(
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            title: const Row(
+              children: [
+                Icon(Icons.add_task_rounded, color: Color(0xFF1E40AF)),
+                SizedBox(width: 8),
+                Text('Start New Class Session'),
+              ],
+            ),
+            content: SingleChildScrollView(
+              child: SizedBox(
+                width: 460,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    // Slot Sequence Badge & Daily Count Indicator
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFEFF6FF),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: const Color(0xFFBFDBFE)),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(Icons.layers_rounded, size: 16, color: Color(0xFF1E40AF)),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: RichText(
+                              text: TextSpan(
+                                style: const TextStyle(fontSize: 12, color: Color(0xFF1E293B)),
+                                children: [
+                                  const TextSpan(text: 'Creating: '),
+                                  TextSpan(
+                                    text: 'Slot #$currentSlot',
+                                    style: const TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF1E40AF)),
+                                  ),
+                                  TextSpan(
+                                    text: ' (Daily limit: $dailyCount ${dailyCount == 1 ? "session" : "sessions"}/day)',
+                                    style: const TextStyle(color: Colors.blueGrey),
+                                  ),
+                                  if (slotTemplateName != null) ...[
+                                    const TextSpan(text: ' • Template: '),
+                                    TextSpan(
+                                      text: '$slotTemplateName',
+                                      style: const TextStyle(fontWeight: FontWeight.w600, color: Color(0xFF0F766E)),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Row(
+                    if (isExceeding) ...[
+                      const SizedBox(height: 8),
+                      Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: Colors.red.shade50,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: Colors.red.shade300),
+                        ),
+                        child: Row(
                           children: [
-                            Icon(Icons.history_edu_rounded, size: 16, color: Color(0xFF1E40AF)),
-                            SizedBox(width: 6),
-                            Text(
-                              'Format Inherited from Previous Class',
-                              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: Color(0xFF1E40AF)),
+                            Icon(Icons.block_rounded, size: 18, color: Colors.red.shade900),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                'Daily limit reached ($dailyCount of $dailyCount ${dailyCount == 1 ? "session" : "sessions"} already created for this date). To create more sessions per day, increase the limit in "Configure Attendance".',
+                                style: TextStyle(fontSize: 12, color: Colors.red.shade900, fontWeight: FontWeight.bold),
+                              ),
                             ),
                           ],
                         ),
-                        const SizedBox(height: 4),
-                        Text(
-                          'Mode: ${inheritedMode.toUpperCase()} • Displaying: ${inheritedAttrs.map((a) => _getAttributeDisplayName(a)).join(', ')}',
-                          style: TextStyle(fontSize: 11, color: Colors.blue.shade900),
+                      ),
+                    ],
+
+                    // 1-Click All Sessions Generator (when date has 0 sessions and dailyCount > 1)
+                    if (existingOnDate.isEmpty && dailyCount > 1) ...[
+                      const SizedBox(height: 10),
+                      Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFF0FDF4),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: const Color(0xFFBBF7D0)),
                         ),
-                        const SizedBox(height: 2),
-                        const Text(
-                          '(Teacher or admin can also adjust this format anytime during today\'s class)',
-                          style: TextStyle(fontSize: 10, color: Colors.blueGrey),
+                        child: Row(
+                          children: [
+                            const Icon(Icons.auto_awesome_rounded, size: 18, color: Color(0xFF15803D)),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    'Create All $dailyCount Daily Sessions at Once',
+                                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: Color(0xFF15803D)),
+                                  ),
+                                  Text(
+                                    templates.take(dailyCount).map((t) {
+                                      final idx = templates.indexOf(t) + 1;
+                                      final tmplName = t['name']?.toString() ?? 'Slot #$idx';
+                                      return resolveSessionTitle(template: tmplName, slot: idx, date: selectedDate);
+                                    }).join(', '),
+                                    style: const TextStyle(fontSize: 11, color: Color(0xFF166534)),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            ElevatedButton(
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: const Color(0xFF15803D),
+                                foregroundColor: Colors.white,
+                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
+                              ),
+                              onPressed: () async {
+                                final fDate = formatDate(selectedDate);
+                                try {
+                                  for (int i = 0; i < dailyCount; i++) {
+                                    final tmpl = i < templates.length ? templates[i] : null;
+                                    final sName = resolveSessionTitle(
+                                      template: tmpl?['name']?.toString() ?? 'Slot #${i + 1}',
+                                      slot: i + 1,
+                                      date: selectedDate,
+                                    );
+                                    final rawDur = tmpl?['duration'];
+                                    final sDur = (rawDur is num) ? rawDur.toInt() : 60;
+                                    await supabase.from('class_sessions').insert({
+                                      'organization_id': widget.organization['id'],
+                                      'batch_id': widget.batch['id'],
+                                      'title': sName,
+                                      'description': '',
+                                      'session_date': fDate,
+                                      'duration_minutes': sDur,
+                                      'slot_index': i + 1,
+                                      'slot_name': sName,
+                                      'class_mode': inheritedMode,
+                                      'meeting_url': inheritedConfig['meeting_url'] ?? '',
+                                      'attendance_config': {
+                                        ...inheritedConfig,
+                                        'slot_index': i + 1,
+                                        'slot_name': sName,
+                                      },
+                                    });
+                                  }
+                                  if (ctx.mounted) Navigator.pop(ctx, true);
+                                  if (mounted) {
+                                    await _fetchBatchData();
+                                    final createdOnDate = _sessions.where((s) => s['session_date']?.toString() == fDate).toList();
+                                    if (createdOnDate.isNotEmpty) _selectSession(createdOnDate.first);
+                                    setState(() => _activeCard = 0);
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(
+                                        content: Text('Created all $dailyCount class sessions for $fDate!'),
+                                        backgroundColor: const Color(0xFF15803D),
+                                      ),
+                                    );
+                                  }
+                                } catch (e) {
+                                  if (mounted) {
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(content: Text('Failed to create daily sessions: $e'), backgroundColor: Colors.red),
+                                    );
+                                  }
+                                }
+                              },
+                              child: const Text('1-Click Generate', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+
+                    const SizedBox(height: 14),
+                    TextField(
+                      controller: titleController,
+                      onChanged: (val) {
+                        isCustomTitle = true;
+                      },
+                      decoration: InputDecoration(
+                        labelText: 'Session Title / Subject',
+                        hintText: slotTemplateName ?? 'e.g. Science, Maths, Foundation',
+                        border: const OutlineInputBorder(),
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    TextField(
+                      controller: descController,
+                      maxLines: 2,
+                      decoration: const InputDecoration(
+                        labelText: 'Session Description / Notes (Optional)',
+                        hintText: 'e.g. Covered Chapter 3 problem sets...',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: () async {
+                              final picked = await showDatePicker(
+                                context: ctx,
+                                initialDate: selectedDate,
+                                firstDate: DateTime(2020),
+                                lastDate: DateTime(2035),
+                              );
+                              if (picked != null) {
+                                setDialogState(() {
+                                  selectedDate = picked;
+                                  final newSlot = getNextSlot(selectedDate);
+                                  if (!isCustomTitle) {
+                                    autoTitle = getDefaultTitleForSlot(newSlot, selectedDate);
+                                    titleController.text = autoTitle;
+                                  }
+                                  duration = getDefaultDurationForSlot(newSlot);
+                                });
+                              }
+                            },
+                            icon: const Icon(Icons.calendar_today_rounded, size: 16),
+                            label: Text('${selectedDate.day} ${_monthsShort[selectedDate.month - 1]} ${selectedDate.year}'),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        DropdownButton<int>(
+                          value: duration,
+                          items: const [
+                            DropdownMenuItem(value: 30, child: Text('30 mins')),
+                            DropdownMenuItem(value: 45, child: Text('45 mins')),
+                            DropdownMenuItem(value: 60, child: Text('60 mins')),
+                            DropdownMenuItem(value: 90, child: Text('90 mins')),
+                            DropdownMenuItem(value: 120, child: Text('120 mins')),
+                          ],
+                          onChanged: (val) => setDialogState(() => duration = val!),
                         ),
                       ],
                     ),
-                  ),
-                ],
+                    const SizedBox(height: 16),
+
+                    // Informational preview of inherited session format
+                    Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFEFF6FF),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: const Color(0xFFBFDBFE)),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Row(
+                            children: [
+                              Icon(Icons.history_edu_rounded, size: 16, color: Color(0xFF1E40AF)),
+                              SizedBox(width: 6),
+                              Text(
+                                'Format Inherited from Previous Class',
+                                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: Color(0xFF1E40AF)),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            'Mode: ${inheritedMode.toUpperCase()} • Displaying: ${inheritedAttrs.map((a) => _getAttributeDisplayName(a)).join(', ')}',
+                            style: TextStyle(fontSize: 11, color: Colors.blue.shade900),
+                          ),
+                          const SizedBox(height: 2),
+                          const Text(
+                            '(Teacher or admin can also adjust this format anytime during today\'s class)',
+                            style: TextStyle(fontSize: 10, color: Colors.blueGrey),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-            ElevatedButton(
-              style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF1E40AF), foregroundColor: Colors.white),
-              onPressed: () async {
-                final title = titleController.text.trim().isEmpty ? 'Untitled' : titleController.text.trim();
-                final formattedDate =
-                    '${selectedDate.year.toString().padLeft(4, '0')}-${selectedDate.month.toString().padLeft(2, '0')}-${selectedDate.day.toString().padLeft(2, '0')}';
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+              ElevatedButton(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: isExceeding ? Colors.grey.shade400 : const Color(0xFF1E40AF),
+                  foregroundColor: Colors.white,
+                ),
+                onPressed: isExceeding
+                    ? null
+                    : () async {
+                  final title = titleController.text.trim().isEmpty ? 'Untitled' : titleController.text.trim();
+                  final formattedDate = formatDate(selectedDate);
+                  final thisSlot = getNextSlot(selectedDate);
+                  final slotName = (thisSlot <= templates.length && templates[thisSlot - 1]['name'] != null)
+                      ? resolveSessionTitle(template: templates[thisSlot - 1]['name'].toString(), slot: thisSlot, date: selectedDate)
+                      : title;
 
-                try {
-                  final res = await supabase.from('class_sessions').insert({
-                    'organization_id': widget.organization['id'],
-                    'batch_id': widget.batch['id'],
-                    'title': title,
-                    'description': descController.text.trim(),
-                    'session_date': formattedDate,
-                    'duration_minutes': duration,
-                    'class_mode': inheritedMode,
-                    'meeting_url': inheritedConfig['meeting_url'] ?? '',
-                    'attendance_config': inheritedConfig,
-                  }).select().single();
+                  try {
+                    final res = await supabase.from('class_sessions').insert({
+                      'organization_id': widget.organization['id'],
+                      'batch_id': widget.batch['id'],
+                      'title': title,
+                      'description': descController.text.trim(),
+                      'session_date': formattedDate,
+                      'duration_minutes': duration,
+                      'slot_index': thisSlot,
+                      'slot_name': slotName,
+                      'class_mode': inheritedMode,
+                      'meeting_url': inheritedConfig['meeting_url'] ?? '',
+                      'attendance_config': {
+                        ...inheritedConfig,
+                        'slot_index': thisSlot,
+                        'slot_name': slotName,
+                      },
+                    }).select().single();
 
-                  if (ctx.mounted) Navigator.pop(ctx, true);
-                  if (mounted) {
-                    await _fetchBatchData();
-                    _selectSession(res);
-                    setState(() => _activeCard = 0);
+                    if (ctx.mounted) Navigator.pop(ctx, true);
+                    if (mounted) {
+                      await _fetchBatchData();
+                      _selectSession(res);
+                      setState(() => _activeCard = 0);
+                    }
+                  } catch (e) {
+                    if (mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(content: Text('Failed to create session: $e'), backgroundColor: Colors.red),
+                      );
+                    }
                   }
-                } catch (e) {
-                  if (mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(content: Text('Failed to create session: $e'), backgroundColor: Colors.red),
-                    );
-                  }
-                }
-              },
-              child: const Text('Create Session'),
-            ),
-          ],
-        ),
+                },
+                child: const Text('Create Session'),
+              ),
+            ],
+          );
+        },
       ),
     );
 
     if (created == true && mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('New class session created with inherited format! 📋')),
+        const SnackBar(content: Text('New class session created successfully!')),
       );
+    }
+  }
+
+  // Permanently delete a class session & its attendance records
+  Future<void> _confirmDeleteSession(Map<String, dynamic> session) async {
+    final title = session['title'] ?? 'Untitled';
+    final date = session['session_date']?.toString() ?? '';
+    final id = session['id'];
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: const Row(
+          children: [
+            Icon(Icons.warning_amber_rounded, color: Colors.red, size: 22),
+            SizedBox(width: 8),
+            Text('Are you sure you want to delete?'),
+          ],
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Are you sure you want to permanently delete "$title" on $date?',
+              style: const TextStyle(fontSize: 14, height: 1.4, fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(height: 12),
+            Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: Colors.red.shade50,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: Colors.red.shade200),
+              ),
+              child: Row(
+                children: [
+                  Icon(Icons.info_outline_rounded, size: 18, color: Colors.red.shade800),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'All student attendance records recorded for this session will also be permanently deleted. This action cannot be undone.',
+                      style: TextStyle(fontSize: 12, color: Colors.red.shade900),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel, Keep Session', style: TextStyle(fontWeight: FontWeight.bold)),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.red.shade700,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Yes, Delete Permanently'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed == true) {
+      try {
+        await supabase.from('attendance_records').delete().eq('session_id', id);
+        await supabase.from('class_sessions').delete().eq('id', id);
+
+        if (mounted) {
+          await _fetchBatchData();
+          if (_selectedSession?['id'] == id) {
+            _selectedSession = _sessions.isNotEmpty ? _sessions.first : null;
+          }
+          setState(() {});
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('Session "$title" has been deleted.'),
+              backgroundColor: Colors.red.shade800,
+            ),
+          );
+        }
+      } catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Failed to delete session: $e'), backgroundColor: Colors.red),
+          );
+        }
+      }
     }
   }
 
@@ -1800,7 +2296,7 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
-                        'Total Term: ${_formatDurationSpan(startDate, endDate)} • ⏳ ${_calculateRemainingTimeDetailed(now, endDate)}',
+                        'Total Term: ${_formatDurationSpan(startDate, endDate)} • ${_calculateRemainingTimeDetailed(now, endDate)}',
                         style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF1E40AF)),
                       ),
                     ),
@@ -2684,51 +3180,236 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
                                       ),
                                     ),
 
-                                    // Sessions inside month
+                                    // Sessions inside month (Grouped by date into folders if multiple sessions per day)
                                     if (isMonthExpanded)
-                                      ...monthSessions.map((session) {
-                                        final isSelected = _selectedSession?['id'] == session['id'];
-                                        final title = session['title'] ?? 'Untitled';
-                                        final dt = DateTime.tryParse(session['session_date'].toString()) ?? DateTime.now();
-                                        final dateFormatted = '${dt.day} ${_monthsShort[dt.month - 1]}';
-                                        final isLocked = session['is_attendance_locked'] == true;
+                                      ...() {
+                                        final sessionsByDate = <String, List<Map<String, dynamic>>>{};
+                                        for (final session in monthSessions) {
+                                          final d = session['session_date']?.toString() ?? 'unknown';
+                                          sessionsByDate.putIfAbsent(d, () => []).add(session);
+                                        }
+                                        final sortedDates = sessionsByDate.keys.toList()..sort();
 
-                                        return InkWell(
-                                          onTap: () => _selectSession(session),
-                                          child: Container(
-                                            margin: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                                            decoration: BoxDecoration(
-                                              color: isSelected ? const Color(0xFFEFF6FF) : Colors.transparent,
-                                              borderRadius: BorderRadius.circular(6),
-                                              border: Border.all(
-                                                color: isSelected ? const Color(0xFF1E40AF) : Colors.transparent,
-                                              ),
-                                            ),
-                                            child: Row(
-                                              children: [
-                                                Icon(
-                                                  isLocked ? Icons.lock_clock_rounded : Icons.description_outlined,
-                                                  size: 14,
-                                                  color: isSelected ? const Color(0xFF1E40AF) : Colors.grey.shade600,
-                                                ),
-                                                const SizedBox(width: 6),
-                                                Expanded(
-                                                  child: Text(
-                                                    '$title ($dateFormatted)',
-                                                    style: TextStyle(
-                                                      fontSize: 11,
-                                                      fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
-                                                      color: isSelected ? const Color(0xFF1E40AF) : Colors.black87,
-                                                    ),
-                                                    overflow: TextOverflow.ellipsis,
+                                        return sortedDates.map((dateStr) {
+                                          final daySessions = sessionsByDate[dateStr]!;
+                                          daySessions.sort((a, b) {
+                                            final slotA = (a['slot_index'] as num?) ?? 1;
+                                            final slotB = (b['slot_index'] as num?) ?? 1;
+                                            final cmp = slotA.compareTo(slotB);
+                                            if (cmp != 0) return cmp;
+                                            final createdA = a['created_at']?.toString() ?? '';
+                                            final createdB = b['created_at']?.toString() ?? '';
+                                            return createdA.compareTo(createdB);
+                                          });
+
+                                          final dt = DateTime.tryParse(dateStr);
+                                          final dateFormatted = dt != null ? '${dt.day} ${_monthsShort[dt.month - 1]}' : dateStr;
+
+                                          // Single session on this date: Render clean flat row
+                                          if (daySessions.length == 1) {
+                                            final session = daySessions.first;
+                                            final isSelected = _selectedSession?['id'] == session['id'];
+                                            final title = session['title'] ?? 'Untitled';
+                                            final isLocked = session['is_attendance_locked'] == true;
+                                            final slotIdx = (session['slot_index'] as num?)?.toInt() ?? 1;
+                                            final slotName = session['slot_name']?.toString() ?? '';
+                                            final hasCustomSlot = slotIdx > 1 || (slotName.isNotEmpty && slotName != title);
+
+                                            return InkWell(
+                                              onTap: () => _selectSession(session),
+                                              child: Container(
+                                                margin: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                                decoration: BoxDecoration(
+                                                  color: isSelected ? const Color(0xFFEFF6FF) : Colors.transparent,
+                                                  borderRadius: BorderRadius.circular(6),
+                                                  border: Border.all(
+                                                    color: isSelected ? const Color(0xFF1E40AF) : Colors.transparent,
                                                   ),
                                                 ),
+                                                child: Row(
+                                                  children: [
+                                                    if (hasCustomSlot) ...[
+                                                      Container(
+                                                        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                                                        margin: const EdgeInsets.only(right: 6),
+                                                        decoration: BoxDecoration(
+                                                          color: isSelected ? const Color(0xFF1E40AF) : Colors.grey.shade200,
+                                                          borderRadius: BorderRadius.circular(3),
+                                                        ),
+                                                        child: Text(
+                                                          'S$slotIdx',
+                                                          style: TextStyle(
+                                                            fontSize: 9,
+                                                            fontWeight: FontWeight.bold,
+                                                            color: isSelected ? Colors.white : Colors.blueGrey.shade800,
+                                                          ),
+                                                        ),
+                                                      ),
+                                                    ],
+                                                    Icon(
+                                                      isLocked ? Icons.lock_clock_rounded : Icons.description_outlined,
+                                                      size: 14,
+                                                      color: isSelected ? const Color(0xFF1E40AF) : Colors.grey.shade600,
+                                                    ),
+                                                    const SizedBox(width: 6),
+                                                    Expanded(
+                                                      child: Text(
+                                                        '$title ($dateFormatted)',
+                                                        style: TextStyle(
+                                                          fontSize: 11,
+                                                          fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
+                                                          color: isSelected ? const Color(0xFF1E40AF) : Colors.black87,
+                                                        ),
+                                                        overflow: TextOverflow.ellipsis,
+                                                      ),
+                                                    ),
+                                                    InkWell(
+                                                      onTap: () => _confirmDeleteSession(session),
+                                                      borderRadius: BorderRadius.circular(4),
+                                                      child: Padding(
+                                                        padding: const EdgeInsets.all(2.0),
+                                                        child: Icon(Icons.delete_outline_rounded, size: 14, color: Colors.grey.shade400),
+                                                      ),
+                                                    ),
+                                                  ],
+                                                ),
+                                              ),
+                                            );
+                                          }
+
+                                          // Multiple sessions on this date: Render Expandable Date Folder
+                                          final dateFolderKey = '$year-$month-$dateStr';
+                                          final hasSelected = daySessions.any((s) => s['id'] == _selectedSession?['id']);
+                                          final isDateExpanded = _expandedFolders[dateFolderKey] ?? hasSelected;
+
+                                          return Padding(
+                                            padding: const EdgeInsets.symmetric(vertical: 2.0),
+                                            child: Column(
+                                              crossAxisAlignment: CrossAxisAlignment.start,
+                                              children: [
+                                                InkWell(
+                                                  onTap: () => updateState(() => _expandedFolders[dateFolderKey] = !isDateExpanded),
+                                                  child: Container(
+                                                    margin: const EdgeInsets.symmetric(horizontal: 6),
+                                                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                                                    decoration: BoxDecoration(
+                                                      color: hasSelected ? const Color(0xFFEFF6FF).withValues(alpha: 0.6) : Colors.transparent,
+                                                      borderRadius: BorderRadius.circular(6),
+                                                    ),
+                                                    child: Row(
+                                                      children: [
+                                                        Icon(
+                                                          isDateExpanded ? Icons.folder_open_rounded : Icons.folder_rounded,
+                                                          size: 15,
+                                                          color: const Color(0xFF2563EB),
+                                                        ),
+                                                        const SizedBox(width: 6),
+                                                        Text(
+                                                          dateFormatted,
+                                                          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 11, color: Color(0xFF1E293B)),
+                                                        ),
+                                                        const SizedBox(width: 6),
+                                                        Container(
+                                                          padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                                                          decoration: BoxDecoration(
+                                                            color: const Color(0xFFDBEAFE),
+                                                            borderRadius: BorderRadius.circular(4),
+                                                          ),
+                                                          child: Text(
+                                                            '${daySessions.length} Sessions',
+                                                            style: const TextStyle(fontSize: 9, fontWeight: FontWeight.bold, color: Color(0xFF1E40AF)),
+                                                          ),
+                                                        ),
+                                                        const Spacer(),
+                                                        Icon(
+                                                          isDateExpanded ? Icons.expand_more_rounded : Icons.chevron_right_rounded,
+                                                          size: 14,
+                                                          color: Colors.grey,
+                                                        ),
+                                                      ],
+                                                    ),
+                                                  ),
+                                                ),
+                                                if (isDateExpanded)
+                                                  Padding(
+                                                    padding: const EdgeInsets.only(left: 14.0),
+                                                    child: Column(
+                                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                                      children: daySessions.map((session) {
+                                                        final isSelected = _selectedSession?['id'] == session['id'];
+                                                        final title = session['title'] ?? 'Untitled';
+                                                        final slotIdx = (session['slot_index'] as num?)?.toInt() ?? 1;
+                                                        final isLocked = session['is_attendance_locked'] == true;
+                                                        final dur = session['duration_minutes'] ?? 60;
+
+                                                        return InkWell(
+                                                          onTap: () => _selectSession(session),
+                                                          child: Container(
+                                                            margin: const EdgeInsets.symmetric(horizontal: 4, vertical: 1.5),
+                                                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                                                            decoration: BoxDecoration(
+                                                              color: isSelected ? const Color(0xFFEFF6FF) : Colors.transparent,
+                                                              borderRadius: BorderRadius.circular(5),
+                                                              border: Border.all(
+                                                                color: isSelected ? const Color(0xFF1E40AF) : Colors.transparent,
+                                                              ),
+                                                            ),
+                                                            child: Row(
+                                                              children: [
+                                                                Container(
+                                                                  padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                                                                  decoration: BoxDecoration(
+                                                                    color: isSelected ? const Color(0xFF1E40AF) : Colors.grey.shade200,
+                                                                    borderRadius: BorderRadius.circular(3),
+                                                                  ),
+                                                                  child: Text(
+                                                                    'S$slotIdx',
+                                                                    style: TextStyle(
+                                                                      fontSize: 9,
+                                                                      fontWeight: FontWeight.bold,
+                                                                      color: isSelected ? Colors.white : Colors.blueGrey.shade800,
+                                                                    ),
+                                                                  ),
+                                                                ),
+                                                                const SizedBox(width: 6),
+                                                                Icon(
+                                                                  isLocked ? Icons.lock_clock_rounded : Icons.description_outlined,
+                                                                  size: 13,
+                                                                  color: isSelected ? const Color(0xFF1E40AF) : Colors.grey.shade600,
+                                                                ),
+                                                                const SizedBox(width: 5),
+                                                                Expanded(
+                                                                  child: Text(
+                                                                    '$title (${dur}m)',
+                                                                    style: TextStyle(
+                                                                      fontSize: 11,
+                                                                      fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
+                                                                      color: isSelected ? const Color(0xFF1E40AF) : Colors.black87,
+                                                                    ),
+                                                                    overflow: TextOverflow.ellipsis,
+                                                                  ),
+                                                                ),
+                                                                InkWell(
+                                                                  onTap: () => _confirmDeleteSession(session),
+                                                                  borderRadius: BorderRadius.circular(4),
+                                                                  child: Padding(
+                                                                    padding: const EdgeInsets.all(2.0),
+                                                                    child: Icon(Icons.delete_outline_rounded, size: 13, color: Colors.grey.shade400),
+                                                                  ),
+                                                                ),
+                                                              ],
+                                                            ),
+                                                          ),
+                                                        );
+                                                      }).toList(),
+                                                    ),
+                                                  ),
                                               ],
                                             ),
-                                          ),
-                                        );
-                                      }),
+                                          );
+                                        }).toList();
+                                      }(),
                                   ],
                                 ),
                               );

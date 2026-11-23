@@ -58,6 +58,463 @@ extension _BatchConfigAttendanceTabPart on _BatchControlCenterScreenState {
   }
 
   Widget _buildConfigureAttendanceCard() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _buildDailySessionsTemplateCard(),
+        const SizedBox(height: 20),
+        _buildAttendanceDisplayAttributesCard(),
+      ],
+    );
+  }
+
+  // ==========================================
+  // CARD 2A: DAILY SESSION SCHEDULE & SUBJECT TEMPLATES
+  // ==========================================
+  Widget _buildDailySessionsTemplateCard() {
+    final effectiveTemplates = _getEffectiveDailySessionTemplates();
+    final currentCount = _dailySessionsCount;
+
+    return Card(
+      elevation: 0,
+      color: Colors.white,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12), side: BorderSide(color: Colors.grey.shade200)),
+      child: Padding(
+        padding: const EdgeInsets.all(24.0),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFEFF6FF),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: const Icon(Icons.view_agenda_rounded, color: Color(0xFF1E40AF), size: 22),
+                ),
+                const SizedBox(width: 12),
+                const Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Daily Class Sessions & Subject Sequence',
+                        style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: Color(0xFF0F172A)),
+                      ),
+                      SizedBox(height: 2),
+                      Text(
+                        'Configure how many sessions are conducted per day and their default subject names (e.g. Science, Maths, Social).',
+                        style: TextStyle(fontSize: 12, color: Colors.blueGrey),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 20),
+
+            // Daily Sessions Count Selector
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                const Text(
+                  'Sessions Per Day:',
+                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Color(0xFF1E293B)),
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      ...[1, 2, 3, 4, 5, 6].map((cnt) {
+                        final isSelected = cnt == currentCount;
+                        return ChoiceChip(
+                          label: Text('$cnt ${cnt == 1 ? "Session" : "Sessions"}',
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
+                                color: isSelected ? Colors.white : const Color(0xFF1E40AF),
+                              )),
+                          selected: isSelected,
+                          selectedColor: const Color(0xFF1E40AF),
+                          backgroundColor: const Color(0xFFF1F5F9),
+                          onSelected: (selected) {
+                            if (selected && cnt != currentCount) {
+                              final newConfig = Map<String, dynamic>.from(_attendanceConfig);
+                              newConfig['daily_sessions_count'] = cnt;
+                              updateState(() {
+                                _attendanceConfig = newConfig;
+                              });
+                            }
+                          },
+                        );
+                      }),
+                      if (currentCount > 6)
+                        Chip(
+                          label: Text('$currentCount Sessions',
+                              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.white)),
+                          backgroundColor: const Color(0xFF1E40AF),
+                        ),
+                      // Stepper: - [ count ] +
+                      Container(
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFF1F5F9),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: Colors.blueGrey.shade200),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            IconButton(
+                              icon: const Icon(Icons.remove_rounded, size: 16, color: Color(0xFF334155)),
+                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+                              constraints: const BoxConstraints(),
+                              tooltip: 'Decrease sessions per day',
+                              onPressed: currentCount > 1
+                                  ? () {
+                                      final newConfig = Map<String, dynamic>.from(_attendanceConfig);
+                                      newConfig['daily_sessions_count'] = currentCount - 1;
+                                      updateState(() => _attendanceConfig = newConfig);
+                                    }
+                                  : null,
+                            ),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                              child: Text(
+                                '$currentCount',
+                                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Color(0xFF1E40AF)),
+                              ),
+                            ),
+                            IconButton(
+                              icon: const Icon(Icons.add_rounded, size: 16, color: Color(0xFF334155)),
+                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+                              constraints: const BoxConstraints(),
+                              tooltip: 'Increase sessions per day',
+                              onPressed: currentCount < 24
+                                  ? () {
+                                      final newConfig = Map<String, dynamic>.from(_attendanceConfig);
+                                      newConfig['daily_sessions_count'] = currentCount + 1;
+                                      updateState(() => _attendanceConfig = newConfig);
+                                    }
+                                  : null,
+                            ),
+                          ],
+                        ),
+                      ),
+                      OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                          side: BorderSide(color: Colors.blueGrey.shade300),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                        ),
+                        icon: const Icon(Icons.tune_rounded, size: 14, color: Color(0xFF1E40AF)),
+                        label: const Text('Custom...', style: TextStyle(fontSize: 12, color: Color(0xFF1E40AF))),
+                        onPressed: () async {
+                          final ctrl = TextEditingController(text: '$currentCount');
+                          final val = await showDialog<int>(
+                            context: context,
+                            builder: (ctx) => AlertDialog(
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                              title: const Text('Custom Sessions Per Day', style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
+                              content: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  const Text('Enter how many sessions or periods can be scheduled each day (1 to 24):', style: TextStyle(fontSize: 12, color: Colors.blueGrey)),
+                                  const SizedBox(height: 12),
+                                  TextField(
+                                    controller: ctrl,
+                                    keyboardType: TextInputType.number,
+                                    autofocus: true,
+                                    decoration: const InputDecoration(
+                                      labelText: 'Number of Sessions',
+                                      border: OutlineInputBorder(),
+                                      hintText: 'e.g. 7, 8, 10',
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              actions: [
+                                TextButton(
+                                  onPressed: () => Navigator.pop(ctx),
+                                  child: const Text('Cancel'),
+                                ),
+                                ElevatedButton(
+                                  style: ElevatedButton.styleFrom(
+                                    backgroundColor: const Color(0xFF1E40AF),
+                                    foregroundColor: Colors.white,
+                                  ),
+                                  onPressed: () {
+                                    final n = int.tryParse(ctrl.text.trim());
+                                    if (n != null && n >= 1 && n <= 24) {
+                                      Navigator.pop(ctx, n);
+                                    } else {
+                                      ScaffoldMessenger.of(context).showSnackBar(
+                                        const SnackBar(content: Text('Please enter a valid number between 1 and 24.')),
+                                      );
+                                    }
+                                  },
+                                  child: const Text('Set'),
+                                ),
+                              ],
+                            ),
+                          );
+                          if (val != null && val != currentCount) {
+                            final newConfig = Map<String, dynamic>.from(_attendanceConfig);
+                            newConfig['daily_sessions_count'] = val;
+                            updateState(() => _attendanceConfig = newConfig);
+                          }
+                        },
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
+
+            // Dynamic Token Guide
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              margin: const EdgeInsets.only(bottom: 12),
+              decoration: BoxDecoration(
+                color: const Color(0xFFF8FAFC),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: Colors.blueGrey.shade200),
+              ),
+              child: const Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(Icons.info_outline_rounded, size: 15, color: Color(0xFF1E40AF)),
+                      SizedBox(width: 6),
+                      Text(
+                        'Dynamic Numbering Tokens (Place anywhere in title: beginning, middle, or end):',
+                        style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFF1E293B)),
+                      ),
+                    ],
+                  ),
+                  SizedBox(height: 6),
+                  Text(
+                    '• (auto): Continuous overall batch session count (e.g. "Session #(auto)" -> Session #1, Session #2, Session #30...)\n'
+                    '• (subject_auto): Subject/Slot-specific count (e.g. "Science #(subject_auto)" -> Science #1, Science #2, "Maths #(subject_auto)" -> Maths #1)\n'
+                    '• (day.sub): Main Day + Sub-sessions (e.g. "Session (day.sub)" -> Session 4 on Slot 1, Session 4.1 on Slot 2, Session 4.2 on Slot 3)\n'
+                    '• (day.sub0): Main Day + 0-based Sub (e.g. "Session (day.sub0)" -> Session 4 on Slot 1, Session 4.0 on Slot 2, Session 4.1 on Slot 3)\n'
+                    '• (day).(slot): Decimal notation (e.g. "(day).(slot)" -> 4.1, 4.2, 4.3)\n'
+                    '• (day): Calendar class-day sequence number (counts class days: Day 1, Day 2, Day 3, Day 4)',
+                    style: TextStyle(fontSize: 11, color: Colors.blueGrey, height: 1.45),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 18),
+
+            // Slot Template Editors
+            Text(
+              currentCount == 1 ? 'Default Session Details:' : 'Daily Session Sequence ($currentCount Slots):',
+              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Color(0xFF334155)),
+            ),
+            const SizedBox(height: 10),
+
+            Column(
+              children: List.generate(currentCount, (idx) {
+                final slotNum = idx + 1;
+                final existingTmpl = idx < effectiveTemplates.length ? effectiveTemplates[idx] : null;
+                final defaultName = currentCount == 1 ? 'Session #(auto)' : 'Session #$slotNum';
+                final initialName = existingTmpl?['name']?.toString() ?? defaultName;
+                final ctrl = _getSlotNameController(slotNum, initialName);
+                final rawDur = existingTmpl?['duration'];
+                final duration = (rawDur is num) ? rawDur.toInt() : 60;
+
+                final currentText = ctrl.text.trim();
+                final isDuplicate = currentCount > 1 && currentText.isNotEmpty && List.generate(currentCount, (otherIdx) {
+                  if (otherIdx == idx) return false;
+                  final otherSlot = otherIdx + 1;
+                  final otherText = _getSlotNameController(otherSlot, '').text.trim();
+                  return otherText.toLowerCase() == currentText.toLowerCase();
+                }).contains(true);
+
+                final previewTitle = resolveSessionTitle(
+                  template: currentText.isEmpty ? defaultName : currentText,
+                  slot: slotNum,
+                  date: DateTime.now(),
+                );
+
+                return Container(
+                  margin: const EdgeInsets.only(bottom: 10),
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: isDuplicate ? const Color(0xFFFEF2F2) : const Color(0xFFF8FAFC),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: isDuplicate ? Colors.red.shade300 : Colors.blueGrey.shade100),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                            decoration: BoxDecoration(
+                              color: isDuplicate ? Colors.red.shade700 : const Color(0xFF1E40AF),
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: Text(
+                              'Slot #$slotNum',
+                              style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 11),
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: TextField(
+                              controller: ctrl,
+                              onChanged: (_) => updateState(() {}),
+                              decoration: InputDecoration(
+                                labelText: currentCount == 1 ? 'Session Name (Auto-Increments: Session #(auto))' : 'Slot #$slotNum Subject / Name',
+                                hintText: currentCount == 1 ? 'e.g. Session #(auto), Martial Arts' : (slotNum == 1 ? 'e.g. Science #(subject_auto)' : 'e.g. Mathematics #(subject_auto)'),
+                                isDense: true,
+                                border: const OutlineInputBorder(),
+                                filled: true,
+                                fillColor: Colors.white,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          DropdownButton<int>(
+                            value: [30, 45, 60, 90, 120].contains(duration) ? duration : 60,
+                            items: const [
+                              DropdownMenuItem(value: 30, child: Text('30 mins', style: TextStyle(fontSize: 12))),
+                              DropdownMenuItem(value: 45, child: Text('45 mins', style: TextStyle(fontSize: 12))),
+                              DropdownMenuItem(value: 60, child: Text('60 mins', style: TextStyle(fontSize: 12))),
+                              DropdownMenuItem(value: 90, child: Text('90 mins', style: TextStyle(fontSize: 12))),
+                              DropdownMenuItem(value: 120, child: Text('120 mins', style: TextStyle(fontSize: 12))),
+                            ],
+                            onChanged: (newDur) {
+                              if (newDur != null) {
+                                final tmpls = _getEffectiveDailySessionTemplates();
+                                if (idx < tmpls.length) {
+                                  tmpls[idx]['duration'] = newDur;
+                                  final newConfig = Map<String, dynamic>.from(_attendanceConfig);
+                                  newConfig['daily_session_templates'] = tmpls;
+                                  updateState(() => _attendanceConfig = newConfig);
+                                }
+                              }
+                            },
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      Row(
+                        children: [
+                          const SizedBox(width: 70),
+                          const Icon(Icons.visibility_rounded, size: 13, color: Color(0xFF1E40AF)),
+                          const SizedBox(width: 4),
+                          Text(
+                            'Sample Title: "$previewTitle"',
+                            style: const TextStyle(fontSize: 11, color: Color(0xFF1E40AF), fontWeight: FontWeight.w600),
+                          ),
+                          if (isDuplicate) ...[
+                            const Spacer(),
+                            Icon(Icons.warning_amber_rounded, size: 14, color: Colors.red.shade700),
+                            const SizedBox(width: 4),
+                            Text(
+                              'Duplicate name! Each slot must be unique.',
+                              style: TextStyle(fontSize: 11, color: Colors.red.shade700, fontWeight: FontWeight.bold),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ],
+                  ),
+                );
+              }),
+            ),
+
+            const SizedBox(height: 14),
+            ElevatedButton.icon(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFF1E40AF),
+                foregroundColor: Colors.white,
+                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+              ),
+              icon: const Icon(Icons.check_rounded, size: 18),
+              label: const Text('Save Daily Session Templates', style: TextStyle(fontWeight: FontWeight.bold)),
+              onPressed: () async {
+                try {
+                  final newTemplates = <Map<String, dynamic>>[];
+                  final currentTmpls = _getEffectiveDailySessionTemplates();
+                  for (int i = 0; i < currentCount; i++) {
+                    final slotNum = i + 1;
+                    final fallbackName = currentCount == 1 ? 'Session #(auto)' : 'Session #$slotNum';
+                    final name = _getSlotNameController(slotNum, fallbackName).text.trim();
+                    final dur = i < currentTmpls.length ? (currentTmpls[i]['duration'] ?? 60) : 60;
+                    newTemplates.add({
+                      'slot': slotNum,
+                      'name': name.isEmpty ? fallbackName : name,
+                      'duration': dur,
+                    });
+                  }
+
+                  if (currentCount > 1) {
+                    final namesList = newTemplates.map((t) => t['name'].toString().trim().toLowerCase()).toList();
+                    final duplicateNames = namesList.where((name) => namesList.where((n) => n == name).length > 1).toSet();
+                    if (duplicateNames.isNotEmpty) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text('Each daily session slot must have a unique default name or subject (e.g. Slot 1: Science, Slot 2: Maths). Please resolve duplicate slot names before saving.'),
+                          backgroundColor: Colors.orange,
+                        ),
+                      );
+                      return;
+                    }
+                  }
+
+                  final newConfig = Map<String, dynamic>.from(_attendanceConfig);
+                  newConfig['daily_sessions_count'] = currentCount;
+                  newConfig['daily_session_templates'] = newTemplates;
+
+                  await supabase.from('batches').update({
+                    'attendance_config': newConfig,
+                  }).eq('id', widget.batch['id']);
+
+                  updateState(() {
+                    _attendanceConfig = newConfig;
+                    widget.batch['attendance_config'] = newConfig;
+                  });
+
+                  if (mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        content: Text('Daily session schedule and subject templates saved!'),
+                        backgroundColor: Color(0xFF15803D),
+                      ),
+                    );
+                  }
+                } catch (e) {
+                  if (mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text('Failed to save templates: $e'), backgroundColor: Colors.red),
+                    );
+                  }
+                }
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // ==========================================
+  // CARD 2B: ATTENDANCE ATTRIBUTES & COLUMNS TEMPLATE
+  // ==========================================
+  Widget _buildAttendanceDisplayAttributesCard() {
     final hasSession = _selectedSession != null;
     final displayed = _getEffectiveDisplayedAttributes();
     final customAttrs = List<Map<String, dynamic>>.from(_registrationConfig['custom_attributes'] ?? []);
@@ -307,7 +764,7 @@ extension _BatchConfigAttendanceTabPart on _BatchControlCenterScreenState {
 
                   if (mounted) {
                     ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('Attendance display attributes saved! ✅')),
+                      const SnackBar(content: Text('Attendance display attributes saved!')),
                     );
                   }
                 }

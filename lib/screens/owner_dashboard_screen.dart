@@ -19,16 +19,18 @@ class _OwnerDashboardScreenState extends State<OwnerDashboardScreen> {
   List<Map<String, dynamic>> _batches = [];
   List<Map<String, dynamic>> _levels = [];
   bool _isLoading = true;
+  late Map<String, dynamic> _organization;
 
   @override
   void initState() {
     super.initState();
+    _organization = Map<String, dynamic>.from(widget.organization);
     _fetchDashboardData();
   }
 
   // Safe helper to extract terminology
   Map<String, dynamic> _getTerminology() {
-    final term = widget.organization['terminology'];
+    final term = _organization['terminology'];
     if (term is Map) {
       return Map<String, dynamic>.from(term);
     } else if (term is String && term.isNotEmpty) {
@@ -42,9 +44,15 @@ class _OwnerDashboardScreenState extends State<OwnerDashboardScreen> {
 
   Future<void> _fetchDashboardData() async {
     setState(() => _isLoading = true);
-    final orgId = widget.organization['id'];
+    final orgId = _organization['id'] ?? widget.organization['id'];
 
     try {
+      final orgFresh = await supabase
+          .from('organizations')
+          .select()
+          .eq('id', orgId)
+          .maybeSingle();
+
       final batchesData = await supabase
           .from('batches')
           .select()
@@ -59,6 +67,9 @@ class _OwnerDashboardScreenState extends State<OwnerDashboardScreen> {
 
       if (mounted) {
         setState(() {
+          if (orgFresh != null) {
+            _organization = Map<String, dynamic>.from(orgFresh);
+          }
           _batches = (batchesData as List)
               .map((e) => Map<String, dynamic>.from(e as Map))
               .toList();
@@ -186,237 +197,277 @@ class _OwnerDashboardScreenState extends State<OwnerDashboardScreen> {
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) => AlertDialog(
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-          contentPadding: const EdgeInsets.fromLTRB(24, 20, 24, 12),
-          titlePadding: const EdgeInsets.fromLTRB(24, 24, 24, 8),
-          actionsPadding: const EdgeInsets.fromLTRB(24, 0, 24, 20),
-          title: Text(isEditing ? 'Edit $batchLabel' : 'Add New $batchLabel'),
-          content: SingleChildScrollView(
-            clipBehavior: Clip.none,
-            padding: const EdgeInsets.only(top: 16, bottom: 12),
-            child: SizedBox(
-              width: 480,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: nameController,
-                    decoration: InputDecoration(
-                      labelText: '$batchLabel Name',
-                      hintText: 'e.g. Morning Batch, Weekend Advanced',
-                      border: const OutlineInputBorder(),
-                      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+          clipBehavior: Clip.antiAlias,
+          titlePadding: const EdgeInsets.fromLTRB(24, 20, 24, 12),
+          contentPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 0),
+          actionsPadding: const EdgeInsets.fromLTRB(24, 12, 24, 20),
+          title: Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(6),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFEFF6FF),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: const Icon(Icons.class_rounded, color: Color(0xFF1E40AF), size: 20),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  isEditing ? 'Edit $batchLabel' : 'Add New $batchLabel',
+                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18),
+                ),
+              ),
+            ],
+          ),
+          content: Container(
+            width: 480,
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.of(ctx).size.height * 0.62,
+            ),
+            decoration: BoxDecoration(
+              color: const Color(0xFFF8FAFC),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: Colors.blueGrey.shade100),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: Scrollbar(
+              thumbVisibility: true,
+              child: SingleChildScrollView(
+                clipBehavior: Clip.antiAlias,
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    TextField(
+                      controller: nameController,
+                      decoration: InputDecoration(
+                        labelText: '$batchLabel Name',
+                        hintText: 'e.g. Morning Batch, Weekend Advanced',
+                        border: const OutlineInputBorder(),
+                        filled: true,
+                        fillColor: Colors.white,
+                        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 18),
+                    const SizedBox(height: 18),
 
-                  // 1. Selectable Days of the Week
-                  Text(
-                    'Class Days (Select all that apply):',
-                    style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13, color: Colors.grey.shade800),
-                  ),
-                  const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 6,
-                    children: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((day) {
-                      final isSelected = selectedDays.contains(day);
-                      return FilterChip(
-                        label: Text(day),
-                        selected: isSelected,
-                        selectedColor: Colors.blue.shade100,
-                        checkmarkColor: const Color(0xFF1E40AF),
-                        labelStyle: TextStyle(
-                          fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
-                          color: isSelected ? const Color(0xFF1E40AF) : Colors.black87,
+                    // 1. Selectable Days of the Week
+                    Text(
+                      'Class Days (Select all that apply):',
+                      style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13, color: Colors.grey.shade800),
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((day) {
+                        final isSelected = selectedDays.contains(day);
+                        return FilterChip(
+                          label: Text(day),
+                          selected: isSelected,
+                          selectedColor: Colors.blue.shade100,
+                          backgroundColor: Colors.white,
+                          checkmarkColor: const Color(0xFF1E40AF),
+                          labelStyle: TextStyle(
+                            fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
+                            color: isSelected ? const Color(0xFF1E40AF) : Colors.black87,
+                          ),
+                          onSelected: (selected) {
+                            setDialogState(() {
+                              if (selected) {
+                                selectedDays.add(day);
+                              } else {
+                                selectedDays.remove(day);
+                              }
+                            });
+                          },
+                        );
+                      }).toList(),
+                    ),
+                    const SizedBox(height: 18),
+
+                    // 2. Interactive Time Picker
+                    Text(
+                      'Class Start Time:',
+                      style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13, color: Colors.grey.shade800),
+                    ),
+                    const SizedBox(height: 8),
+                    InkWell(
+                      onTap: () async {
+                        final picked = await showTimePicker(
+                          context: ctx,
+                          initialTime: selectedTime,
+                        );
+                        if (picked != null) {
+                          setDialogState(() => selectedTime = picked);
+                        }
+                      },
+                      borderRadius: BorderRadius.circular(8),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          border: Border.all(color: Colors.grey.shade300),
+                          borderRadius: BorderRadius.circular(8),
                         ),
-                        onSelected: (selected) {
-                          setDialogState(() {
-                            if (selected) {
-                              selectedDays.add(day);
-                            } else {
-                              selectedDays.remove(day);
-                            }
-                          });
-                        },
-                      );
-                    }).toList(),
-                  ),
-                  const SizedBox(height: 18),
+                        child: Row(
+                          children: [
+                            const Icon(Icons.access_time_rounded, color: Color(0xFF1E40AF)),
+                            const SizedBox(width: 10),
+                            Text(
+                              selectedTime.format(ctx),
+                              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                            ),
+                            const Spacer(),
+                            const Text(
+                              'Pick Time',
+                              style: TextStyle(color: Color(0xFF1E40AF), fontWeight: FontWeight.bold, fontSize: 13),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 18),
 
-                  // 2. Interactive Time Picker
-                  Text(
-                    'Class Start Time:',
-                    style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13, color: Colors.grey.shade800),
-                  ),
-                  const SizedBox(height: 8),
-                  InkWell(
-                    onTap: () async {
-                      final picked = await showTimePicker(
-                        context: ctx,
-                        initialTime: selectedTime,
-                      );
-                      if (picked != null) {
-                        setDialogState(() => selectedTime = picked);
-                      }
-                    },
-                    borderRadius: BorderRadius.circular(10),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                    // 3. Class Delivery Mode
+                    DropdownButtonFormField<String>(
+                      initialValue: classMode,
+                      decoration: const InputDecoration(
+                        labelText: 'Default Delivery Mode',
+                        border: OutlineInputBorder(),
+                        filled: true,
+                        fillColor: Colors.white,
+                        contentPadding: EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                      ),
+                      items: const [
+                        DropdownMenuItem(value: 'physical', child: Text('Physical / Offline Only')),
+                        DropdownMenuItem(value: 'online', child: Text('Online Sessions Available')),
+                        DropdownMenuItem(value: 'hybrid', child: Text('Hybrid (Both Physical & Online)')),
+                      ],
+                      onChanged: (val) => setDialogState(() => classMode = val!),
+                    ),
+                    const SizedBox(height: 18),
+
+                    // 4. Batch Term (Start Date & End Date - default 1 year)
+                    Text(
+                      'Batch Term / Duration (Start & End Date):',
+                      style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13, color: Colors.grey.shade800),
+                    ),
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            style: OutlinedButton.styleFrom(
+                              backgroundColor: Colors.white,
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                              side: BorderSide(color: Colors.grey.shade300),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                            ),
+                            icon: const Icon(Icons.calendar_today_rounded, size: 16, color: Color(0xFF1E40AF)),
+                            label: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Text('Start Date', style: TextStyle(fontSize: 10, color: Colors.grey)),
+                                Text(
+                                  _formatDate(startDate),
+                                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.black87),
+                                ),
+                              ],
+                            ),
+                            onPressed: () async {
+                              final picked = await showDatePicker(
+                                context: ctx,
+                                initialDate: startDate,
+                                firstDate: DateTime(2020),
+                                lastDate: DateTime(2040),
+                              );
+                              if (picked != null) {
+                                setDialogState(() {
+                                  startDate = picked;
+                                  if (endDate.isBefore(startDate)) {
+                                    endDate = DateTime(startDate.year + 1, startDate.month, startDate.day);
+                                  }
+                                });
+                              }
+                            },
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        const Icon(Icons.arrow_forward_rounded, size: 14, color: Colors.blueGrey),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            style: OutlinedButton.styleFrom(
+                              backgroundColor: Colors.white,
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                              side: BorderSide(color: Colors.grey.shade300),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                            ),
+                            icon: const Icon(Icons.event_available_rounded, size: 16, color: Color(0xFF1E40AF)),
+                            label: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Text('End Date (1 Year)', style: TextStyle(fontSize: 10, color: Colors.grey)),
+                                Text(
+                                  _formatDate(endDate),
+                                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.black87),
+                                ),
+                              ],
+                            ),
+                            onPressed: () async {
+                              final picked = await showDatePicker(
+                                context: ctx,
+                                initialDate: endDate.isAfter(startDate) ? endDate : startDate,
+                                firstDate: startDate,
+                                lastDate: DateTime(2045),
+                              );
+                              if (picked != null) {
+                                setDialogState(() => endDate = picked);
+                              }
+                            },
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                       decoration: BoxDecoration(
-                        border: Border.all(color: Colors.grey.shade400),
-                        borderRadius: BorderRadius.circular(8),
+                        color: const Color(0xFFEFF6FF),
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(color: const Color(0xFFBFDBFE)),
                       ),
                       child: Row(
                         children: [
-                          const Icon(Icons.access_time_rounded, color: Color(0xFF1E40AF)),
-                          const SizedBox(width: 10),
+                          const Icon(Icons.hourglass_top_rounded, size: 14, color: Color(0xFF1E40AF)),
+                          const SizedBox(width: 6),
                           Text(
-                            selectedTime.format(ctx),
-                            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
-                          ),
-                          const Spacer(),
-                          const Text(
-                            'Pick Time ⏰',
-                            style: TextStyle(color: Color(0xFF1E40AF), fontWeight: FontWeight.bold, fontSize: 13),
+                            '${_calculateRemainingTime(DateTime.now(), endDate)} remaining',
+                            style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFF1E40AF)),
                           ),
                         ],
                       ),
                     ),
-                  ),
-                  const SizedBox(height: 18),
+                    const SizedBox(height: 18),
 
-                  // 3. Class Delivery Mode
-                  DropdownButtonFormField<String>(
-                    initialValue: classMode,
-                    decoration: const InputDecoration(
-                      labelText: 'Default Delivery Mode',
-                      border: OutlineInputBorder(),
-                    ),
-                    items: const [
-                      DropdownMenuItem(value: 'physical', child: Text('Physical / Offline Only')),
-                      DropdownMenuItem(value: 'online', child: Text('Online Sessions Available')),
-                      DropdownMenuItem(value: 'hybrid', child: Text('Hybrid (Both Physical & Online)')),
-                    ],
-                    onChanged: (val) => setDialogState(() => classMode = val!),
-                  ),
-                  const SizedBox(height: 18),
-
-                  // 4. Batch Term (Start Date & End Date - default 1 year)
-                  Text(
-                    'Batch Term / Duration (Start & End Date):',
-                    style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13, color: Colors.grey.shade800),
-                  ),
-                  const SizedBox(height: 8),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: OutlinedButton.icon(
-                          style: OutlinedButton.styleFrom(
-                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-                            side: BorderSide(color: Colors.grey.shade400),
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                          ),
-                          icon: const Icon(Icons.calendar_today_rounded, size: 16, color: Color(0xFF1E40AF)),
-                          label: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              const Text('Start Date', style: TextStyle(fontSize: 10, color: Colors.grey)),
-                              Text(
-                                _formatDate(startDate),
-                                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.black87),
-                              ),
-                            ],
-                          ),
-                          onPressed: () async {
-                            final picked = await showDatePicker(
-                              context: ctx,
-                              initialDate: startDate,
-                              firstDate: DateTime(2020),
-                              lastDate: DateTime(2040),
-                            );
-                            if (picked != null) {
-                              setDialogState(() {
-                                startDate = picked;
-                                if (endDate.isBefore(startDate)) {
-                                  endDate = DateTime(startDate.year + 1, startDate.month, startDate.day);
-                                }
-                              });
-                            }
-                          },
-                        ),
+                    // 5. Max Student Capacity (Admin decides, optional)
+                    TextField(
+                      controller: capacityController,
+                      keyboardType: TextInputType.number,
+                      decoration: const InputDecoration(
+                        labelText: 'Student Capacity (Optional)',
+                        hintText: 'e.g. 20, 50 (leave blank for unlimited)',
+                        border: OutlineInputBorder(),
+                        filled: true,
+                        fillColor: Colors.white,
+                        contentPadding: EdgeInsets.symmetric(horizontal: 16, vertical: 14),
                       ),
-                      const SizedBox(width: 8),
-                      const Icon(Icons.arrow_forward_rounded, size: 14, color: Colors.blueGrey),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: OutlinedButton.icon(
-                          style: OutlinedButton.styleFrom(
-                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-                            side: BorderSide(color: Colors.grey.shade400),
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                          ),
-                          icon: const Icon(Icons.event_available_rounded, size: 16, color: Color(0xFF1E40AF)),
-                          label: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              const Text('End Date (1 Year)', style: TextStyle(fontSize: 10, color: Colors.grey)),
-                              Text(
-                                _formatDate(endDate),
-                                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.black87),
-                              ),
-                            ],
-                          ),
-                          onPressed: () async {
-                            final picked = await showDatePicker(
-                              context: ctx,
-                              initialDate: endDate.isAfter(startDate) ? endDate : startDate,
-                              firstDate: startDate,
-                              lastDate: DateTime(2045),
-                            );
-                            if (picked != null) {
-                              setDialogState(() => endDate = picked);
-                            }
-                          },
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFEFF6FF),
-                      borderRadius: BorderRadius.circular(6),
-                      border: Border.all(color: const Color(0xFFBFDBFE)),
                     ),
-                    child: Row(
-                      children: [
-                        const Icon(Icons.hourglass_top_rounded, size: 14, color: Color(0xFF1E40AF)),
-                        const SizedBox(width: 6),
-                        Text(
-                          '⏳ ${_calculateRemainingTime(DateTime.now(), endDate)} remaining',
-                          style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFF1E40AF)),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 18),
-
-                  // 5. Max Student Capacity (Admin decides, optional)
-                  TextField(
-                    controller: capacityController,
-                    keyboardType: TextInputType.number,
-                    decoration: const InputDecoration(
-                      labelText: 'Student Capacity (Optional)',
-                      hintText: 'e.g. 20, 50 (leave blank for unlimited)',
-                      border: OutlineInputBorder(),
-                      contentPadding: EdgeInsets.symmetric(horizontal: 16, vertical: 16),
-                    ),
-                  ),
-                  const SizedBox(height: 14),
-                ],
+                  ],
+                ),
               ),
             ),
           ),
@@ -426,6 +477,8 @@ class _OwnerDashboardScreenState extends State<OwnerDashboardScreen> {
               style: ElevatedButton.styleFrom(
                 backgroundColor: const Color(0xFF1E40AF),
                 foregroundColor: Colors.white,
+                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
               ),
               onPressed: () async {
                 final name = nameController.text.trim();
@@ -461,7 +514,7 @@ class _OwnerDashboardScreenState extends State<OwnerDashboardScreen> {
 
                     if (mounted) {
                       ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(content: Text('Updated $batchLabel "$name" successfully! ✅')),
+                        SnackBar(content: Text('Updated $batchLabel "$name" successfully.')),
                       );
                       _fetchDashboardData();
                     }
@@ -478,7 +531,7 @@ class _OwnerDashboardScreenState extends State<OwnerDashboardScreen> {
 
                     if (mounted) {
                       ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(content: Text('Created $batchLabel "$name" successfully! 🚀')),
+                        SnackBar(content: Text('Created $batchLabel "$name" successfully.')),
                       );
                       _fetchDashboardData();
                     }
@@ -492,6 +545,318 @@ class _OwnerDashboardScreenState extends State<OwnerDashboardScreen> {
                 }
               },
               child: Text(isEditing ? 'Save Changes' : 'Create $batchLabel'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // Dialog to edit organization name and auto-updating URL slug
+  void _showEditOrganizationDialog() {
+    final nameController = TextEditingController(text: _organization['name']?.toString() ?? '');
+    final slugController = TextEditingController(text: _organization['slug']?.toString() ?? '');
+    bool autoSyncSlug = true;
+    String? errorMessage;
+    bool isSaving = false;
+
+    String cleanSlug(String val) {
+      return val
+          .toLowerCase()
+          .trim()
+          .replaceAll(RegExp(r'[^a-z0-9]+'), '-')
+          .replaceAll(RegExp(r'^-+|-+$'), '');
+    }
+
+    showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          clipBehavior: Clip.antiAlias,
+          titlePadding: const EdgeInsets.fromLTRB(24, 20, 24, 12),
+          contentPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 0),
+          actionsPadding: const EdgeInsets.fromLTRB(24, 12, 24, 20),
+          title: Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(6),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFEFF6FF),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: const Icon(Icons.business_rounded, color: Color(0xFF1E40AF), size: 20),
+              ),
+              const SizedBox(width: 10),
+              const Expanded(
+                child: Text(
+                  'Edit Organization',
+                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18),
+                ),
+              ),
+            ],
+          ),
+          content: Container(
+            width: 480,
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.of(ctx).size.height * 0.65,
+            ),
+            decoration: BoxDecoration(
+              color: const Color(0xFFF8FAFC),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: Colors.blueGrey.shade100),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: Scrollbar(
+              thumbVisibility: true,
+              child: SingleChildScrollView(
+                clipBehavior: Clip.antiAlias,
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    // Organization Name
+                    const Text(
+                      'Organization Name:',
+                      style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13, color: Color(0xFF1E293B)),
+                    ),
+                    const SizedBox(height: 6),
+                    TextField(
+                      controller: nameController,
+                      decoration: const InputDecoration(
+                        hintText: 'e.g. Zenith Martial Arts, Apex Academy',
+                        border: OutlineInputBorder(),
+                        filled: true,
+                        fillColor: Colors.white,
+                        contentPadding: EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                      ),
+                      onChanged: (val) {
+                        setDialogState(() {
+                          errorMessage = null;
+                          if (autoSyncSlug) {
+                            slugController.text = cleanSlug(val);
+                          }
+                        });
+                      },
+                    ),
+                    const SizedBox(height: 18),
+
+                    // Organization URL Slug
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        const Text(
+                          'Shareable Portal URL (Slug):',
+                          style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13, color: Color(0xFF1E293B)),
+                        ),
+                        if (!autoSyncSlug)
+                          InkWell(
+                            onTap: () {
+                              setDialogState(() {
+                                autoSyncSlug = true;
+                                slugController.text = cleanSlug(nameController.text);
+                              });
+                            },
+                            child: const Text(
+                              'Auto-sync with Name',
+                              style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF1E40AF)),
+                            ),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    TextField(
+                      controller: slugController,
+                      decoration: const InputDecoration(
+                        prefixText: 'yourapp.com/',
+                        prefixStyle: TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF1E40AF)),
+                        hintText: 'zenith-martial-arts',
+                        border: OutlineInputBorder(),
+                        filled: true,
+                        fillColor: Colors.white,
+                        contentPadding: EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                      ),
+                      onChanged: (val) {
+                        setDialogState(() {
+                          errorMessage = null;
+                          autoSyncSlug = false;
+                        });
+                      },
+                    ),
+                    const SizedBox(height: 12),
+
+                    // Live Preview Banner
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFEFF6FF),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: const Color(0xFFBFDBFE)),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(Icons.link_rounded, size: 18, color: Color(0xFF1E40AF)),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Text(
+                                  'Live URL Preview',
+                                  style: TextStyle(fontSize: 10, color: Colors.blueGrey, fontWeight: FontWeight.w600),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  'yourapp.com/${cleanSlug(slugController.text)}',
+                                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF1E40AF)),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+
+                    // Warning / Note
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                      decoration: BoxDecoration(
+                        color: Colors.amber.shade50,
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(color: Colors.amber.shade200),
+                      ),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Icon(Icons.info_outline_rounded, size: 15, color: Colors.amber.shade900),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              'Changing the organization name will update the URL slug. Existing bookmarks and student links will automatically point to the updated URL.',
+                              style: TextStyle(fontSize: 11, color: Colors.amber.shade900, height: 1.35),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+
+                    if (errorMessage != null) ...[
+                      const SizedBox(height: 12),
+                      Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: Colors.red.shade50,
+                          borderRadius: BorderRadius.circular(6),
+                          border: Border.all(color: Colors.red.shade200),
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(Icons.error_outline_rounded, size: 16, color: Colors.red),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                errorMessage!,
+                                style: const TextStyle(fontSize: 12, color: Colors.red, fontWeight: FontWeight.w600),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: isSaving ? null : () => Navigator.pop(ctx),
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFF1E40AF),
+                foregroundColor: Colors.white,
+                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+              ),
+              onPressed: isSaving
+                  ? null
+                  : () async {
+                      final newName = nameController.text.trim();
+                      if (newName.isEmpty) {
+                        setDialogState(() => errorMessage = 'Please enter an organization name.');
+                        return;
+                      }
+
+                      var finalSlug = cleanSlug(slugController.text);
+                      if (finalSlug.isEmpty) {
+                        finalSlug = cleanSlug(newName);
+                      }
+                      if (finalSlug.isEmpty) {
+                        setDialogState(() => errorMessage = 'Please enter a valid URL slug.');
+                        return;
+                      }
+
+                      setDialogState(() {
+                        isSaving = true;
+                        errorMessage = null;
+                      });
+
+                      try {
+                        final orgId = _organization['id'] ?? widget.organization['id'];
+                        final existing = await supabase
+                            .from('organizations')
+                            .select('id')
+                            .eq('slug', finalSlug)
+                            .neq('id', orgId)
+                            .maybeSingle();
+
+                        if (existing != null) {
+                          setDialogState(() {
+                            isSaving = false;
+                            errorMessage = 'The URL "yourapp.com/$finalSlug" is already taken. Please choose another.';
+                          });
+                          return;
+                        }
+
+                        await supabase.from('organizations').update({
+                          'name': newName,
+                          'slug': finalSlug,
+                        }).eq('id', orgId);
+
+                        if (ctx.mounted) {
+                          Navigator.pop(ctx);
+                        }
+
+                        if (mounted) {
+                          setState(() {
+                            _organization['name'] = newName;
+                            _organization['slug'] = finalSlug;
+                          });
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text('Updated organization "$newName" (yourapp.com/$finalSlug) successfully.'),
+                            ),
+                          );
+                          _fetchDashboardData();
+                        }
+                      } catch (e) {
+                        setDialogState(() {
+                          isSaving = false;
+                          errorMessage = 'Failed to update organization: $e';
+                        });
+                      }
+                    },
+              child: isSaving
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                    )
+                  : const Text('Save Changes'),
             ),
           ],
         ),
@@ -842,7 +1207,7 @@ class _OwnerDashboardScreenState extends State<OwnerDashboardScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final org = widget.organization;
+    final org = _organization;
     final name = org['name'] ?? 'Academy';
     final slug = org['slug'] ?? '';
     final hasLevels = org['has_levels'] ?? true;
@@ -885,6 +1250,11 @@ class _OwnerDashboardScreenState extends State<OwnerDashboardScreen> {
           ],
         ),
         actions: [
+          IconButton(
+            icon: const Icon(Icons.edit_outlined),
+            tooltip: 'Edit Organization Name & URL',
+            onPressed: _showEditOrganizationDialog,
+          ),
           IconButton(
             icon: const Icon(Icons.refresh),
             tooltip: 'Refresh',
@@ -944,11 +1314,17 @@ class _OwnerDashboardScreenState extends State<OwnerDashboardScreen> {
                                   style: const TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF1E40AF)),
                                 ),
                               ),
+                              IconButton(
+                                icon: const Icon(Icons.edit_outlined, size: 18, color: Color(0xFF1E40AF)),
+                                tooltip: 'Edit Organization Name & URL',
+                                onPressed: _showEditOrganizationDialog,
+                              ),
+                              const SizedBox(width: 4),
                               ElevatedButton.icon(
                                 onPressed: () {
                                   Clipboard.setData(ClipboardData(text: 'yourapp.com/$slug'));
                                   ScaffoldMessenger.of(context).showSnackBar(
-                                    const SnackBar(content: Text('Copied portal link to clipboard! 📋')),
+                                    const SnackBar(content: Text('Copied portal link to clipboard.')),
                                   );
                                 },
                                 icon: const Icon(Icons.copy, size: 16),
@@ -1092,9 +1468,16 @@ class _OwnerDashboardScreenState extends State<OwnerDashboardScreen> {
                                 borderRadius: BorderRadius.circular(4),
                                 border: Border.all(color: Colors.blue.shade200),
                               ),
-                              child: Text(
-                                '📅 ${_formatDateString(startStr)} → ${_formatDateString(endStr)}',
-                                style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFF1E40AF)),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const Icon(Icons.calendar_today_rounded, size: 12, color: Color(0xFF1E40AF)),
+                                  const SizedBox(width: 4),
+                                  Text(
+                                    '${_formatDateString(startStr)} → ${_formatDateString(endStr)}',
+                                    style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFF1E40AF)),
+                                  ),
+                                ],
                               ),
                             ),
                             if (remainingText != null)
@@ -1105,9 +1488,16 @@ class _OwnerDashboardScreenState extends State<OwnerDashboardScreen> {
                                   borderRadius: BorderRadius.circular(4),
                                   border: Border.all(color: Colors.green.shade200),
                                 ),
-                                child: Text(
-                                  '⏳ $remainingText',
-                                  style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.green.shade800),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(Icons.hourglass_top_rounded, size: 12, color: Colors.green.shade800),
+                                    const SizedBox(width: 4),
+                                    Text(
+                                      remainingText,
+                                      style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.green.shade800),
+                                    ),
+                                  ],
                                 ),
                               ),
                           ],

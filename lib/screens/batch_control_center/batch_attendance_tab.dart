@@ -156,6 +156,11 @@ extension _BatchAttendanceTabPart on _BatchControlCenterScreenState {
                             tooltip: 'Edit Session Title / Notes',
                             onPressed: () => _editSessionDetails(session),
                           ),
+                          IconButton(
+                            icon: const Icon(Icons.delete_outline_rounded, size: 18, color: Colors.red),
+                            tooltip: 'Delete Session',
+                            onPressed: () => _confirmDeleteSession(session),
+                          ),
                           if (isLocked)
                             Container(
                               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),

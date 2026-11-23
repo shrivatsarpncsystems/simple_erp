@@ -33,6 +33,28 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
       if (_downloadExcludedDates.contains(dateKey)) return false;
       final sId = s['id']?.toString() ?? '';
       if (_downloadExcludedSessionIds.contains(sId)) return false;
+      if (_downloadSelectedSlotFilter != null) {
+        final slotIdx = (s['slot_index'] as num?)?.toInt() ?? 1;
+        final templates = _getEffectiveDailySessionTemplates();
+        final filterSlot = _downloadSelectedSlotFilter!;
+        final filterTmpl = (filterSlot <= templates.length) ? (templates[filterSlot - 1]['name'] ?? '').toString() : '';
+        final cleanTmpl = filterTmpl
+            .replaceAll(RegExp(r'#?\(auto\)|#?\{auto\}', caseSensitive: false), '')
+            .replaceAll(RegExp(r'#?\(subject_auto\)|#?\{subject_auto\}', caseSensitive: false), '')
+            .replaceAll(RegExp(r'#?\(subject_count\)|#?\{subject_count\}', caseSensitive: false), '')
+            .replaceAll(RegExp(r'#?\(sub_auto\)|#?\{sub_auto\}', caseSensitive: false), '')
+            .replaceAll(RegExp(r'\(day[^)]*\)|\{day[^}]*\}', caseSensitive: false), '')
+            .replaceAll(RegExp(r'\(slot[^)]*\)|\{slot[^}]*\}', caseSensitive: false), '')
+            .replaceAll('#', '')
+            .trim()
+            .toLowerCase();
+
+        final sName = (s['slot_name'] ?? s['title'] ?? '').toString().toLowerCase();
+        final matchesIdx = slotIdx == filterSlot;
+        final matchesSubject = cleanTmpl.isNotEmpty && sName.contains(cleanTmpl);
+
+        if (!matchesIdx && !matchesSubject) return false;
+      }
       return true;
     }).toList();
 
@@ -124,6 +146,95 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
                 ),
               ),
             ),
+            // Subject / Slot Filter Bar (Always visible in Attendance & Combined report modes)
+            if (currentMode == 'attendance' || currentMode == 'combined') ...[
+              () {
+                final templates = _getEffectiveDailySessionTemplates();
+                final maxSlots = _dailySessionsCount > templates.length ? _dailySessionsCount : templates.length;
+
+                return Padding(
+                  padding: const EdgeInsets.only(top: 14.0),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFF8FAFC),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: Colors.blueGrey.shade100),
+                    ),
+                    child: SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        children: [
+                          const Icon(Icons.tune_rounded, size: 16, color: Color(0xFF1E40AF)),
+                          const SizedBox(width: 6),
+                          const Text(
+                            'Subject / Slot Filter:',
+                            style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF1E293B)),
+                          ),
+                          const SizedBox(width: 10),
+                          ChoiceChip(
+                            avatar: const Icon(Icons.apps_rounded, size: 14),
+                            label: const Text('All Sessions / Subjects', style: TextStyle(fontSize: 11)),
+                            selected: _downloadSelectedSlotFilter == null,
+                            selectedColor: const Color(0xFF1E40AF),
+                            backgroundColor: Colors.white,
+                            side: BorderSide(color: _downloadSelectedSlotFilter == null ? const Color(0xFF1E40AF) : Colors.grey.shade300),
+                            labelStyle: TextStyle(
+                              color: _downloadSelectedSlotFilter == null ? Colors.white : const Color(0xFF1E40AF),
+                              fontWeight: _downloadSelectedSlotFilter == null ? FontWeight.bold : FontWeight.normal,
+                            ),
+                            onSelected: (val) {
+                              if (val) updateState(() => _downloadSelectedSlotFilter = null);
+                            },
+                          ),
+                          ...List.generate(maxSlots, (i) {
+                            final slotNum = i + 1;
+                            final tmpl = i < templates.length ? templates[i] : null;
+                            final rawName = (tmpl?['name'] ?? '').toString().trim();
+                            final cleanName = rawName
+                                .replaceAll(RegExp(r'#?\(auto\)|#?\{auto\}', caseSensitive: false), '')
+                                .replaceAll(RegExp(r'#?\(subject_auto\)|#?\{subject_auto\}', caseSensitive: false), '')
+                                .replaceAll(RegExp(r'#?\(subject_count\)|#?\{subject_count\}', caseSensitive: false), '')
+                                .replaceAll(RegExp(r'#?\(sub_auto\)|#?\{sub_auto\}', caseSensitive: false), '')
+                                .replaceAll(RegExp(r'\(day[^)]*\)|\{day[^}]*\}', caseSensitive: false), '')
+                                .replaceAll(RegExp(r'\(slot[^)]*\)|\{slot[^}]*\}', caseSensitive: false), '')
+                                .replaceAll('#', '')
+                                .trim();
+                            final chipLabel = cleanName.isNotEmpty ? 'Slot $slotNum: $cleanName' : 'Slot #$slotNum';
+                            final isSel = _downloadSelectedSlotFilter == slotNum;
+
+                            return Padding(
+                              padding: const EdgeInsets.only(left: 6.0),
+                              child: ChoiceChip(
+                                label: Text(chipLabel, style: const TextStyle(fontSize: 11)),
+                                selected: isSel,
+                                selectedColor: const Color(0xFF1E40AF),
+                                backgroundColor: Colors.white,
+                                side: BorderSide(color: isSel ? const Color(0xFF1E40AF) : Colors.grey.shade300),
+                                labelStyle: TextStyle(
+                                  color: isSel ? Colors.white : const Color(0xFF1E40AF),
+                                  fontWeight: isSel ? FontWeight.bold : FontWeight.normal,
+                                ),
+                                onSelected: (val) {
+                                  updateState(() => _downloadSelectedSlotFilter = val ? slotNum : null);
+                                },
+                              ),
+                            );
+                          }),
+                          if (maxSlots == 1) ...[
+                            const SizedBox(width: 12),
+                            Text(
+                              '(Single session daily. To add subjects like Science & Maths, set Sessions Per Day in "Configure Attendance")',
+                              style: TextStyle(fontSize: 10.5, color: Colors.blueGrey.shade600, fontStyle: FontStyle.italic),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ),
+                );
+              }(),
+            ],
             const SizedBox(height: 18),
 
             // 2. Title & Action Row (Fully Responsive)
@@ -175,95 +286,20 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
                   ],
                 );
 
-                final actionButtons = Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  alignment: isCompact ? WrapAlignment.start : WrapAlignment.end,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    OutlinedButton.icon(
-                      style: OutlinedButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                        side: const BorderSide(color: Color(0xFF1E40AF)),
-                        foregroundColor: const Color(0xFF1E40AF),
-                      ),
-                      icon: const Icon(Icons.copy_rounded, size: 16),
-                      label: const Text('Copy CSV'),
-                      onPressed: () => _exportReportCsv(
-                        sessions: filteredSessions,
-                        months: filteredMonths,
-                        students: _students,
-                        startRange: startRange,
-                        endRange: endRange,
-                        customAttrs: customAttrs,
-                        copyOnly: true,
-                      ),
-                    ),
-                    ElevatedButton.icon(
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: const Color(0xFF1E40AF),
-                        foregroundColor: Colors.white,
-                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                      ),
-                      icon: const Icon(Icons.download_rounded, size: 18),
-                      label: const Text('CSV', style: TextStyle(fontWeight: FontWeight.bold)),
-                      onPressed: () => _exportReportCsv(
-                        sessions: filteredSessions,
-                        months: filteredMonths,
-                        students: _students,
-                        startRange: startRange,
-                        endRange: endRange,
-                        customAttrs: customAttrs,
-                        copyOnly: false,
-                      ),
-                    ),
-                    ElevatedButton.icon(
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: const Color(0xFF15803D),
-                        foregroundColor: Colors.white,
-                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                      ),
-                      icon: const Icon(Icons.table_chart_rounded, size: 18),
-                      label: const Text('Excel (.xlsx)', style: TextStyle(fontWeight: FontWeight.bold)),
-                      onPressed: () => _exportReportExcel(
-                        sessions: filteredSessions,
-                        months: filteredMonths,
-                        students: _students,
-                        startRange: startRange,
-                        endRange: endRange,
-                        customAttrs: customAttrs,
-                      ),
-                    ),
-                    ElevatedButton.icon(
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: const Color(0xFFDC2626),
-                        foregroundColor: Colors.white,
-                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                      ),
-                      icon: const Icon(Icons.picture_as_pdf_rounded, size: 18),
-                      label: const Text('PDF Report', style: TextStyle(fontWeight: FontWeight.bold)),
-                      onPressed: () => _exportReportPdf(
-                        sessions: filteredSessions,
-                        months: filteredMonths,
-                        students: _students,
-                        startRange: startRange,
-                        endRange: endRange,
-                        customAttrs: customAttrs,
-                      ),
-                    ),
-                  ],
-                );
-
                 if (isCompact) {
                   return Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       titleColumn,
                       const SizedBox(height: 14),
-                      actionButtons,
+                      _buildExportActionButtons(
+                        sessions: filteredSessions,
+                        months: filteredMonths,
+                        startRange: startRange,
+                        endRange: endRange,
+                        customAttrs: customAttrs,
+                        isCompact: true,
+                      ),
                     ],
                   );
                 }
@@ -273,7 +309,16 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
                   children: [
                     Expanded(child: titleColumn),
                     const SizedBox(width: 16),
-                    Flexible(child: actionButtons),
+                    Flexible(
+                      child: _buildExportActionButtons(
+                        sessions: filteredSessions,
+                        months: filteredMonths,
+                        startRange: startRange,
+                        endRange: endRange,
+                        customAttrs: customAttrs,
+                        isCompact: false,
+                      ),
+                    ),
                   ],
                 );
               },
@@ -657,6 +702,100 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
           ],
         ),
       ),
+    );
+  }
+
+  // ==========================================
+  // HELPER: BUILD EXPORT ACTION BUTTONS (TOP & BOTTOM)
+  // ==========================================
+  Widget _buildExportActionButtons({
+    required List<Map<String, dynamic>> sessions,
+    required List<DateTime> months,
+    required DateTime startRange,
+    required DateTime endRange,
+    required List<Map<String, dynamic>> customAttrs,
+    bool isCompact = false,
+  }) {
+    return Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      alignment: isCompact ? WrapAlignment.start : WrapAlignment.end,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        OutlinedButton.icon(
+          style: OutlinedButton.styleFrom(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            side: const BorderSide(color: Color(0xFF1E40AF)),
+            foregroundColor: const Color(0xFF1E40AF),
+          ),
+          icon: const Icon(Icons.copy_rounded, size: 16),
+          label: const Text('Copy CSV'),
+          onPressed: () => _exportReportCsv(
+            sessions: sessions,
+            months: months,
+            students: _students,
+            startRange: startRange,
+            endRange: endRange,
+            customAttrs: customAttrs,
+            copyOnly: true,
+          ),
+        ),
+        ElevatedButton.icon(
+          style: ElevatedButton.styleFrom(
+            backgroundColor: const Color(0xFF15803D),
+            foregroundColor: Colors.white,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+          ),
+          icon: const Icon(Icons.table_chart_rounded, size: 18),
+          label: const Text('Download Excel (.xlsx)', style: TextStyle(fontWeight: FontWeight.bold)),
+          onPressed: () => _exportReportExcel(
+            sessions: sessions,
+            months: months,
+            students: _students,
+            startRange: startRange,
+            endRange: endRange,
+            customAttrs: customAttrs,
+          ),
+        ),
+        ElevatedButton.icon(
+          style: ElevatedButton.styleFrom(
+            backgroundColor: const Color(0xFFDC2626),
+            foregroundColor: Colors.white,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+          ),
+          icon: const Icon(Icons.picture_as_pdf_rounded, size: 18),
+          label: const Text('Download PDF', style: TextStyle(fontWeight: FontWeight.bold)),
+          onPressed: () => _exportReportPdf(
+            sessions: sessions,
+            months: months,
+            students: _students,
+            startRange: startRange,
+            endRange: endRange,
+            customAttrs: customAttrs,
+          ),
+        ),
+        ElevatedButton.icon(
+          style: ElevatedButton.styleFrom(
+            backgroundColor: const Color(0xFF1E40AF),
+            foregroundColor: Colors.white,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+          ),
+          icon: const Icon(Icons.download_rounded, size: 18),
+          label: const Text('Download CSV', style: TextStyle(fontWeight: FontWeight.bold)),
+          onPressed: () => _exportReportCsv(
+            sessions: sessions,
+            months: months,
+            students: _students,
+            startRange: startRange,
+            endRange: endRange,
+            customAttrs: customAttrs,
+            copyOnly: false,
+          ),
+        ),
+      ],
     );
   }
 
@@ -1235,14 +1374,39 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
           final sDateStr = sess['session_date']?.toString();
           final sDate = sDateStr != null ? DateTime.tryParse(sDateStr) : null;
           final headerTitle = sDate != null ? '${sDate.day} ${kMonthsShort[sDate.month - 1]}' : (sDateStr ?? '-');
-          final sessTitle = sess['title'] ?? 'Session';
+          final sessTitle = (sess['title'] ?? 'Session').toString();
+          final slotIdx = (sess['slot_index'] as num?)?.toInt() ?? 1;
+          final slotName = (sess['slot_name'] ?? '').toString().trim();
+          final cleanSlotName = (slotName.isNotEmpty ? slotName : sessTitle)
+              .replaceAll(RegExp(r'#?\(auto\)|#?\{auto\}', caseSensitive: false), '')
+              .replaceAll(RegExp(r'#?\(subject_auto\)|#?\{subject_auto\}', caseSensitive: false), '')
+              .replaceAll(RegExp(r'\(day[^)]*\)|\{day[^}]*\}', caseSensitive: false), '')
+              .trim();
+
+          final hasSlot = slotIdx > 1 || (cleanSlotName.isNotEmpty && !cleanSlotName.toLowerCase().startsWith('session #'));
+          final slotLabel = cleanSlotName.isNotEmpty ? cleanSlotName : 'S$slotIdx';
+
           cols.add(
             DataColumn(
               label: Tooltip(
-                message: '$sessTitle\nDate: $sDateStr',
-                child: Text(
-                  headerTitle,
-                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: Color(0xFF1E40AF)),
+                message: '$sessTitle\nSlot #$slotIdx${slotName.isNotEmpty ? " ($slotName)" : ""}\nDate: $sDateStr',
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      headerTitle,
+                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: Color(0xFF1E40AF)),
+                    ),
+                    if (hasSlot) ...[
+                      const SizedBox(height: 1),
+                      Text(
+                        slotLabel,
+                        style: const TextStyle(fontSize: 9, fontWeight: FontWeight.bold, color: Color(0xFF0F766E)),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ],
+                  ],
                 ),
               ),
             ),
@@ -2114,7 +2278,11 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
             final sDateStr = s['session_date']?.toString();
             final sDate = sDateStr != null ? DateTime.tryParse(sDateStr) : null;
             final label = sDate != null ? '${sDate.day} ${kMonthsShort[sDate.month - 1]}' : (sDateStr ?? '-');
-            headers.add('"$label"');
+            final slotIdx = (s['slot_index'] as num?)?.toInt() ?? 1;
+            final slotName = (s['slot_name'] ?? s['title'] ?? '').toString().trim();
+            final hasCustomName = slotName.isNotEmpty && !slotName.toLowerCase().startsWith('session #');
+            final tag = hasCustomName ? ' ($slotName)' : (slotIdx > 1 ? ' (Slot $slotIdx)' : '');
+            headers.add('"$label$tag"');
           }
         }
         if (_downloadSelectedColumns.contains('eligible')) headers.add('"Eligible Classes"');
@@ -2401,7 +2569,11 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
             final sDateStr = s['session_date']?.toString();
             final sDate = sDateStr != null ? DateTime.tryParse(sDateStr) : null;
             final label = sDate != null ? '${sDate.day} ${kMonthsShort[sDate.month - 1]}' : (sDateStr ?? '-');
-            headers.add(xl.TextCellValue(label));
+            final slotIdx = (s['slot_index'] as num?)?.toInt() ?? 1;
+            final slotName = (s['slot_name'] ?? s['title'] ?? '').toString().trim();
+            final hasCustomName = slotName.isNotEmpty && !slotName.toLowerCase().startsWith('session #');
+            final tag = hasCustomName ? ' ($slotName)' : (slotIdx > 1 ? ' (Slot $slotIdx)' : '');
+            headers.add(xl.TextCellValue('$label$tag'));
           }
         }
         if (_downloadSelectedColumns.contains('eligible')) headers.add(xl.TextCellValue('Eligible Classes'));
@@ -2661,7 +2833,12 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
           for (final s in chunkSessions) {
             final sDateStr = s['session_date']?.toString();
             final sDate = sDateStr != null ? DateTime.tryParse(sDateStr) : null;
-            headers.add(sDate != null ? '${sDate.day}/${sDate.month}' : (sDateStr ?? '-'));
+            final dLabel = sDate != null ? '${sDate.day}/${sDate.month}' : (sDateStr ?? '-');
+            final slotIdx = (s['slot_index'] as num?)?.toInt() ?? 1;
+            final slotName = (s['slot_name'] ?? s['title'] ?? '').toString().trim();
+            final hasCustomName = slotName.isNotEmpty && !slotName.toLowerCase().startsWith('session #');
+            final tag = hasCustomName ? ' ($slotName)' : (slotIdx > 1 ? ' (S$slotIdx)' : '');
+            headers.add('$dLabel$tag');
           }
         }
         if (_downloadSelectedColumns.contains('eligible')) headers.add('Eligible');
@@ -3661,12 +3838,13 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
                             label: const Text('Done', style: TextStyle(fontWeight: FontWeight.bold)),
                             onPressed: () {
                               if (tempStart == null || tempEnd == null) {
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  const SnackBar(
-                                    content: Text('Please select both Start Date and End Date'),
-                                    backgroundColor: Colors.red,
-                                  ),
-                                );
+                                updateParentState(() {
+                                  _downloadStartDate = null;
+                                  _downloadEndDate = null;
+                                  _downloadExcludedDates.clear();
+                                  _downloadExcludedSessionIds.clear();
+                                });
+                                Navigator.pop(ctx);
                                 return;
                               }
                               updateParentState(() {
