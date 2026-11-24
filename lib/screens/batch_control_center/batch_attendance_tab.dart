@@ -4,6 +4,23 @@ part of '../batch_control_center_screen.dart';
 
 extension _BatchAttendanceTabPart on _BatchControlCenterScreenState {
   // ==========================================
+  // CARD 0: MULTI-VIEW ATTENDANCE ROUTER
+  // ==========================================
+  Widget _buildAttendanceTabBody() {
+    switch (_explorerViewMode) {
+      case 'date':
+        return _buildDayRegisterView();
+      case 'month':
+        return _buildMonthOverviewView();
+      case 'year':
+        return _buildYearOverviewView();
+      case 'session':
+      default:
+        return _buildAttendanceCard();
+    }
+  }
+
+  // ==========================================
   // CARD 0: TAKE ATTENDANCE OF THAT DAY
   // ==========================================
   Widget _buildAttendanceCard() {
@@ -22,11 +39,27 @@ extension _BatchAttendanceTabPart on _BatchControlCenterScreenState {
                 const SizedBox(height: 6),
                 const Text('Select a session from the left sidebar or click below to start today\'s class:'),
                 const SizedBox(height: 16),
-                ElevatedButton.icon(
-                  onPressed: _createNewSession,
-                  icon: const Icon(Icons.add),
-                  label: const Text('Start Today\'s Session'),
-                  style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF1E40AF), foregroundColor: Colors.white),
+                Wrap(
+                  spacing: 12,
+                  runSpacing: 8,
+                  alignment: WrapAlignment.center,
+                  children: [
+                    ElevatedButton.icon(
+                      onPressed: _createNewSession,
+                      icon: const Icon(Icons.add),
+                      label: const Text('Start Today\'s Session'),
+                      style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF1E40AF), foregroundColor: Colors.white),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: () => _showSessionAttributesDialog(null),
+                      icon: const Icon(Icons.view_column_rounded, size: 16),
+                      label: const Text('Configure Attendance Columns'),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: const Color(0xFF1E40AF),
+                        side: const BorderSide(color: Color(0xFF1E40AF)),
+                      ),
+                    ),
+                  ],
                 ),
               ],
             ),
@@ -186,53 +219,141 @@ extension _BatchAttendanceTabPart on _BatchControlCenterScreenState {
                         runSpacing: 6,
                         crossAxisAlignment: WrapCrossAlignment.center,
                         children: [
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                            decoration: BoxDecoration(
-                              color: sessionMode == 'online'
-                                  ? Colors.purple.shade50
-                                  : sessionMode == 'hybrid'
-                                      ? Colors.indigo.shade50
-                                      : Colors.teal.shade50,
-                              borderRadius: BorderRadius.circular(6),
-                              border: Border.all(
-                                color: sessionMode == 'online'
-                                    ? Colors.purple.shade200
-                                    : sessionMode == 'hybrid'
-                                        ? Colors.indigo.shade200
-                                        : Colors.teal.shade200,
+                          ...(() {
+                            final sessionSlot = (session['slot_index'] as num?)?.toInt() ?? 1;
+                            final facultyForSession = _teachers.where((t) {
+                              final raw = t['assigned_slots'];
+                              if (raw is List && raw.isNotEmpty) {
+                                final slots = raw.map((e) => (e as num).toInt()).toList();
+                                return slots.contains(sessionSlot);
+                              }
+                              return true;
+                            }).toList();
+                            if (facultyForSession.isEmpty) return <Widget>[];
+                            final facultyNames = facultyForSession.map((t) => t['full_name'] ?? 'Faculty').join(', ');
+                            return [
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFFF0FDF4),
+                                  borderRadius: BorderRadius.circular(6),
+                                  border: Border.all(color: const Color(0xFFBBF7D0)),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    const Icon(Icons.school_rounded, size: 13, color: Color(0xFF16A34A)),
+                                    const SizedBox(width: 4),
+                                    Text(
+                                      'Subject Faculty: $facultyNames',
+                                      style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFF15803D)),
+                                    ),
+                                  ],
+                                ),
                               ),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(
-                                  sessionMode == 'online'
-                                      ? Icons.videocam_rounded
-                                      : sessionMode == 'hybrid'
-                                          ? Icons.devices_other_rounded
-                                          : Icons.location_on_rounded,
-                                  size: 13,
+                            ];
+                          })(),
+                          PopupMenuButton<String>(
+                            tooltip: 'Click to switch session mode',
+                            onSelected: (newMode) async {
+                              final updatedConfig = Map<String, dynamic>.from(sessionConfig);
+                              updatedConfig['attendance_mode'] = newMode;
+                              await _saveSessionAttendanceConfig(
+                                session: session,
+                                updatedConfig: updatedConfig,
+                                updateBatchDefault: false,
+                              );
+                            },
+                            itemBuilder: (ctx) => [
+                              const PopupMenuItem(
+                                value: 'physical',
+                                child: Row(
+                                  children: [
+                                    Icon(Icons.location_on_rounded, size: 16, color: Colors.teal),
+                                    SizedBox(width: 8),
+                                    Text('Physical (In-Person)', style: TextStyle(fontSize: 13)),
+                                  ],
+                                ),
+                              ),
+                              const PopupMenuItem(
+                                value: 'hybrid',
+                                child: Row(
+                                  children: [
+                                    Icon(Icons.devices_other_rounded, size: 16, color: Colors.indigo),
+                                    SizedBox(width: 8),
+                                    Text('Hybrid (In-Person & Online)', style: TextStyle(fontSize: 13)),
+                                  ],
+                                ),
+                              ),
+                              const PopupMenuItem(
+                                value: 'online',
+                                child: Row(
+                                  children: [
+                                    Icon(Icons.videocam_rounded, size: 16, color: Colors.purple),
+                                    SizedBox(width: 8),
+                                    Text('Online (Virtual Meeting)', style: TextStyle(fontSize: 13)),
+                                  ],
+                                ),
+                              ),
+                            ],
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                              decoration: BoxDecoration(
+                                color: sessionMode == 'online'
+                                    ? Colors.purple.shade50
+                                    : sessionMode == 'hybrid'
+                                        ? Colors.indigo.shade50
+                                        : Colors.teal.shade50,
+                                borderRadius: BorderRadius.circular(6),
+                                border: Border.all(
                                   color: sessionMode == 'online'
-                                      ? Colors.purple.shade700
+                                      ? Colors.purple.shade200
                                       : sessionMode == 'hybrid'
-                                          ? Colors.indigo.shade700
-                                          : Colors.teal.shade700,
+                                          ? Colors.indigo.shade200
+                                          : Colors.teal.shade200,
                                 ),
-                                const SizedBox(width: 4),
-                                Text(
-                                  'Mode: ${sessionMode.toUpperCase()}',
-                                  style: TextStyle(
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.bold,
-                                    color: sessionMode == 'online'
-                                        ? Colors.purple.shade800
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    sessionMode == 'online'
+                                        ? Icons.videocam_rounded
                                         : sessionMode == 'hybrid'
-                                            ? Colors.indigo.shade800
-                                            : Colors.teal.shade800,
+                                            ? Icons.devices_other_rounded
+                                            : Icons.location_on_rounded,
+                                    size: 13,
+                                    color: sessionMode == 'online'
+                                        ? Colors.purple.shade700
+                                        : sessionMode == 'hybrid'
+                                            ? Colors.indigo.shade700
+                                            : Colors.teal.shade700,
                                   ),
-                                ),
-                              ],
+                                  const SizedBox(width: 4),
+                                  Text(
+                                    'Mode: ${sessionMode.toUpperCase()}',
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.bold,
+                                      color: sessionMode == 'online'
+                                          ? Colors.purple.shade800
+                                          : sessionMode == 'hybrid'
+                                              ? Colors.indigo.shade800
+                                              : Colors.teal.shade800,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 3),
+                                  Icon(
+                                    Icons.arrow_drop_down_rounded,
+                                    size: 16,
+                                    color: sessionMode == 'online'
+                                        ? Colors.purple.shade700
+                                        : sessionMode == 'hybrid'
+                                            ? Colors.indigo.shade700
+                                            : Colors.teal.shade700,
+                                  ),
+                                ],
+                              ),
                             ),
                           ),
                           Container(
@@ -395,6 +516,80 @@ extension _BatchAttendanceTabPart on _BatchControlCenterScreenState {
     ),
         const SizedBox(height: 16),
 
+        // Contextual Student Stats Scope Selector Bar
+        Builder(
+          builder: (ctx) {
+            final currentSubj = _extractSubjectName(session);
+            return Container(
+              margin: const EdgeInsets.only(bottom: 12),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: const Color(0xFFDBEAFE)),
+                boxShadow: [
+                  BoxShadow(color: Colors.blue.shade900.withValues(alpha: 0.03), blurRadius: 4, offset: const Offset(0, 2)),
+                ],
+              ),
+              child: Row(
+                children: [
+                  const Icon(Icons.history_toggle_off_rounded, size: 16, color: Color(0xFF1E40AF)),
+                  const SizedBox(width: 8),
+                  const Text(
+                    'Student Attendance Scope:',
+                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF1E40AF)),
+                  ),
+                  const SizedBox(width: 12),
+                  Wrap(
+                    spacing: 8,
+                    children: [
+                      ChoiceChip(
+                        label: Text('$currentSubj Till Date'),
+                        selected: _sessionStatsScope == 'subject_till_date',
+                        onSelected: (val) {
+                          if (val) updateState(() => _sessionStatsScope = 'subject_till_date');
+                        },
+                        selectedColor: const Color(0xFFDBEAFE),
+                        labelStyle: TextStyle(
+                          fontSize: 11,
+                          fontWeight: _sessionStatsScope == 'subject_till_date' ? FontWeight.bold : FontWeight.normal,
+                          color: _sessionStatsScope == 'subject_till_date' ? const Color(0xFF1E40AF) : Colors.black87,
+                        ),
+                      ),
+                      ChoiceChip(
+                        label: const Text('Overall Till Date'),
+                        selected: _sessionStatsScope == 'overall_till_date',
+                        onSelected: (val) {
+                          if (val) updateState(() => _sessionStatsScope = 'overall_till_date');
+                        },
+                        selectedColor: const Color(0xFFDBEAFE),
+                        labelStyle: TextStyle(
+                          fontSize: 11,
+                          fontWeight: _sessionStatsScope == 'overall_till_date' ? FontWeight.bold : FontWeight.normal,
+                          color: _sessionStatsScope == 'overall_till_date' ? const Color(0xFF1E40AF) : Colors.black87,
+                        ),
+                      ),
+                      ChoiceChip(
+                        label: const Text('Batch Total'),
+                        selected: _sessionStatsScope == 'all_term',
+                        onSelected: (val) {
+                          if (val) updateState(() => _sessionStatsScope = 'all_term');
+                        },
+                        selectedColor: const Color(0xFFDBEAFE),
+                        labelStyle: TextStyle(
+                          fontSize: 11,
+                          fontWeight: _sessionStatsScope == 'all_term' ? FontWeight.bold : FontWeight.normal,
+                          color: _sessionStatsScope == 'all_term' ? const Color(0xFF1E40AF) : Colors.black87,
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            );
+          },
+        ),
+
         // Search Bar for Students
         TextField(
           controller: _studentSearchController,
@@ -522,29 +717,26 @@ extension _BatchAttendanceTabPart on _BatchControlCenterScreenState {
                       color: isPresent ? Colors.green.shade900 : Colors.red.shade900,
                     ),
                   ),
-                  title: Row(
+                  title: Wrap(
+                    spacing: 6,
+                    runSpacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
                       Text(student['full_name'] ?? 'Unnamed Student', style: const TextStyle(fontWeight: FontWeight.bold)),
-                      if (displayedAttrs.contains('roll_number') && student['roll_number'] != null) ...[
-                        const SizedBox(width: 8),
+                      if (displayedAttrs.contains('roll_number') && student['roll_number'] != null)
                         Container(
                           padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                           decoration: BoxDecoration(color: Colors.blue.shade50, borderRadius: BorderRadius.circular(4)),
                           child: Text('Roll #${student['roll_number']}', style: const TextStyle(fontSize: 10, fontWeight: FontWeight.bold)),
                         ),
-                      ],
-                      if (displayedAttrs.contains('rank') && studentLevel != null && studentLevel['name'] != null) ...[
-                        const SizedBox(width: 8),
+                      if (displayedAttrs.contains('rank') && studentLevel != null && studentLevel['name'] != null)
                         Container(
                           padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                           decoration: BoxDecoration(color: Colors.amber.shade50, borderRadius: BorderRadius.circular(4)),
                           child: Text(studentLevel['name'].toString(), style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.amber.shade900)),
                         ),
-                      ],
-                      const SizedBox(width: 8),
-                      _buildAttendanceBadge(_getStudentAttendanceStats(sId)),
-                      if (_qrVerifiedStudentIds.contains(sId) && isPresent) ...[
-                        const SizedBox(width: 8),
+                      _buildAttendanceBadge(_getStudentAttendanceStats(sId, session: session, scope: _sessionStatsScope)),
+                      if (_qrVerifiedStudentIds.contains(sId) && isPresent)
                         Container(
                           padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                           decoration: BoxDecoration(
@@ -561,9 +753,7 @@ extension _BatchAttendanceTabPart on _BatchControlCenterScreenState {
                             ],
                           ),
                         ),
-                      ],
-                      if (_onlineVerifiedStudentIds.contains(sId) && isPresent) ...[
-                        const SizedBox(width: 8),
+                      if (_onlineVerifiedStudentIds.contains(sId) && isPresent)
                         Container(
                           padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                           decoration: BoxDecoration(
@@ -580,17 +770,13 @@ extension _BatchAttendanceTabPart on _BatchControlCenterScreenState {
                             ],
                           ),
                         ),
-                      ],
-                      if (displayedAttrs.contains('payment')) ...[
-                        const SizedBox(width: 8),
+                      if (displayedAttrs.contains('payment'))
                         _buildPaymentStatusBadgeForSession(
                           _getStudentActivePlanForDate(sId, sessionDate),
                           sessionDate,
                         ),
-                      ],
                       if (displayedAttrs.contains('mode')) ...[
-                        if (sessionMode == 'hybrid') ...[
-                          const SizedBox(width: 6),
+                        if (sessionMode == 'hybrid')
                           Container(
                             padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                             decoration: BoxDecoration(
@@ -605,15 +791,13 @@ extension _BatchAttendanceTabPart on _BatchControlCenterScreenState {
                                 color: isOnline ? Colors.purple.shade800 : Colors.teal.shade800,
                               ),
                             ),
-                          ),
-                        ] else if (isOnline) ...[
-                          const SizedBox(width: 6),
+                          )
+                        else if (isOnline)
                           Container(
                             padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                             decoration: BoxDecoration(color: Colors.purple.shade50, borderRadius: BorderRadius.circular(4)),
                             child: const Text('ONLINE', style: TextStyle(fontSize: 9, fontWeight: FontWeight.bold, color: Colors.purple)),
                           ),
-                        ],
                       ],
                     ],
                   ),
@@ -760,40 +944,66 @@ extension _BatchAttendanceTabPart on _BatchControlCenterScreenState {
   Future<void> _editSessionDetails(Map<String, dynamic> session) async {
     final titleCtrl = TextEditingController(text: session['title'] ?? 'Untitled');
     final descCtrl = TextEditingController(text: session['description'] ?? '');
+    final sCfg = _getSessionAttendanceConfig(session);
+    String selectedMode = (sCfg['attendance_mode'] ?? session['class_mode'] ?? widget.batch['class_mode'] ?? 'physical').toString();
 
     await showDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Edit Class Session'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(controller: titleCtrl, decoration: const InputDecoration(labelText: 'Session Title')),
-            const SizedBox(height: 12),
-            TextField(controller: descCtrl, maxLines: 3, decoration: const InputDecoration(labelText: 'Description / Lesson Notes')),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlgState) => AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          title: const Text('Edit Class Session', style: TextStyle(fontWeight: FontWeight.bold)),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(controller: titleCtrl, decoration: const InputDecoration(labelText: 'Session Title')),
+              const SizedBox(height: 12),
+              DropdownButtonFormField<String>(
+                initialValue: ['physical', 'hybrid', 'online'].contains(selectedMode) ? selectedMode : 'physical',
+                decoration: const InputDecoration(labelText: 'Session Delivery Mode'),
+                items: const [
+                  DropdownMenuItem(value: 'physical', child: Text('🏢 Physical (In-Person Class)')),
+                  DropdownMenuItem(value: 'hybrid', child: Text('🔀 Hybrid (In-Person & Online)')),
+                  DropdownMenuItem(value: 'online', child: Text('💻 Online (Meeting Link)')),
+                ],
+                onChanged: (val) {
+                  if (val != null) setDlgState(() => selectedMode = val);
+                },
+              ),
+              const SizedBox(height: 12),
+              TextField(controller: descCtrl, maxLines: 3, decoration: const InputDecoration(labelText: 'Description / Lesson Notes')),
+            ],
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF1E40AF), foregroundColor: Colors.white),
+              onPressed: () async {
+                Navigator.pop(ctx);
+                final updatedCfg = Map<String, dynamic>.from(sCfg);
+                updatedCfg['attendance_mode'] = selectedMode;
+                await supabase.from('class_sessions').update({
+                  'title': titleCtrl.text.trim().isEmpty ? 'Untitled' : titleCtrl.text.trim(),
+                  'description': descCtrl.text.trim(),
+                  'class_mode': selectedMode,
+                  'attendance_config': updatedCfg,
+                }).eq('id', session['id']);
+                _fetchBatchData();
+              },
+              child: const Text('Save'),
+            ),
           ],
         ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-          ElevatedButton(
-            onPressed: () async {
-              Navigator.pop(ctx);
-              await supabase.from('class_sessions').update({
-                'title': titleCtrl.text.trim().isEmpty ? 'Untitled' : titleCtrl.text.trim(),
-                'description': descCtrl.text.trim(),
-              }).eq('id', session['id']);
-              _fetchBatchData();
-            },
-            child: const Text('Save'),
-          ),
-        ],
       ),
     );
   }
 
   // Configure which attributes to display in today's attendance table
-  void _showSessionAttributesDialog(Map<String, dynamic> session) {
-    final currentConfig = _getSessionAttendanceConfig(session);
+  void _showSessionAttributesDialog([Map<String, dynamic>? session]) {
+    final effectiveSession = session ?? _selectedSession;
+    final currentConfig = effectiveSession != null
+        ? _getSessionAttendanceConfig(effectiveSession)
+        : _attendanceConfig;
     final displayed = List<String>.from(currentConfig['displayed_attributes'] ?? ['name', 'roll_number', 'phone']);
     bool setAsFutureDefault = true;
 
@@ -820,8 +1030,12 @@ extension _BatchAttendanceTabPart on _BatchControlCenterScreenState {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     const Text('Attendance Display Columns', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-                    Text('For session: ${session['title'] ?? 'Session'} (${session['session_date']})',
-                        style: TextStyle(fontSize: 11, color: Colors.blueGrey.shade600)),
+                    Text(
+                      effectiveSession != null
+                          ? 'For session: ${effectiveSession['title'] ?? 'Session'} (${effectiveSession['session_date']})'
+                          : 'Default Columns for Attendance Sheet',
+                      style: TextStyle(fontSize: 11, color: Colors.blueGrey.shade600),
+                    ),
                   ],
                 ),
               ),
@@ -984,11 +1198,24 @@ extension _BatchAttendanceTabPart on _BatchControlCenterScreenState {
                 final updatedConfig = Map<String, dynamic>.from(currentConfig);
                 updatedConfig['displayed_attributes'] = displayed;
 
-                await _saveSessionAttendanceConfig(
-                  session: session,
-                  updatedConfig: updatedConfig,
-                  updateBatchDefault: setAsFutureDefault,
-                );
+                if (effectiveSession != null) {
+                  await _saveSessionAttendanceConfig(
+                    session: effectiveSession,
+                    updatedConfig: updatedConfig,
+                    updateBatchDefault: setAsFutureDefault,
+                  );
+                } else {
+                  final updatedBatchConfig = Map<String, dynamic>.from(_attendanceConfig);
+                  updatedBatchConfig['displayed_attributes'] = displayed;
+                  _attendanceConfig = updatedBatchConfig;
+                  await supabase.from('batches').update({'attendance_config': updatedBatchConfig}).eq('id', widget.batch['id']);
+                  setState(() {});
+                  if (mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Attendance display columns saved as default!')),
+                    );
+                  }
+                }
               },
               child: const Text('Save Columns'),
             ),
@@ -2079,5 +2306,1058 @@ extension _BatchAttendanceTabPart on _BatchControlCenterScreenState {
         ),
       ),
     );
+  }
+
+  // ==========================================
+  // 📅 DAY ATTENDANCE REGISTER MATRIX VIEW
+  // ==========================================
+  Widget _buildDayRegisterView() {
+    final dateStr = _selectedDateStr ?? (DateTime.now().toIso8601String().split('T').first);
+    final dt = DateTime.tryParse(dateStr);
+    final formattedDate = dt != null ? '${dt.day} ${_months[dt.month - 1]} ${dt.year}' : dateStr;
+
+    final daySessions = _chronologicalSessions.where((s) => s['session_date']?.toString() == dateStr).toList();
+    daySessions.sort((a, b) {
+      final slotA = (a['slot_index'] as num?) ?? 1;
+      final slotB = (b['slot_index'] as num?) ?? 1;
+      final cmp = slotA.compareTo(slotB);
+      if (cmp != 0) return cmp;
+      final crA = a['created_at']?.toString() ?? '';
+      final crB = b['created_at']?.toString() ?? '';
+      return crA.compareTo(crB);
+    });
+
+    if (daySessions.isEmpty) {
+      return Card(
+        color: Colors.white,
+        child: Padding(
+          padding: const EdgeInsets.all(40.0),
+          child: Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(Icons.calendar_month_rounded, size: 48, color: Colors.blueGrey),
+                const SizedBox(height: 12),
+                Text('No Class Sessions on $formattedDate', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                const SizedBox(height: 6),
+                const Text('There are no class periods recorded on this date. Select another date from the left sidebar or start a session.'),
+                const SizedBox(height: 16),
+                ElevatedButton.icon(
+                  onPressed: _createNewSession,
+                  icon: const Icon(Icons.add),
+                  label: const Text('Start Class Session on this Date'),
+                  style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF1E40AF), foregroundColor: Colors.white),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    // Filter students by query
+    final q = _studentSearchQuery.toLowerCase();
+    final filteredStudents = _students.where((s) {
+      if (q.isEmpty) return true;
+      final name = (s['full_name'] ?? '').toString().toLowerCase();
+      final roll = (s['roll_number'] ?? '').toString().toLowerCase();
+      final phone = (s['phone'] ?? '').toString().toLowerCase();
+      return name.contains(q) || roll.contains(q) || phone.contains(q);
+    }).toList();
+
+    // Calculate Day Stats
+    int totalSlotsMarked = 0;
+    int totalPresents = 0;
+    final daySessionIds = daySessions.map((s) => s['id']?.toString()).toSet();
+
+    for (final s in _students) {
+      final sId = s['id']?.toString();
+      for (final sessId in daySessionIds) {
+        final matches = _allBatchAttendance.where((r) => r['student_id']?.toString() == sId && r['session_id']?.toString() == sessId);
+        if (matches.isNotEmpty) {
+          totalSlotsMarked++;
+          final st = (matches.first['status'] ?? '').toString().toLowerCase();
+          if (st == 'present' || st == 'late') totalPresents++;
+        }
+      }
+    }
+
+    final double dayAvgPct = totalSlotsMarked > 0 ? (totalPresents / totalSlotsMarked) * 100.0 : 100.0;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        // Day Header Banner
+        Card(
+          color: Colors.white,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12), side: BorderSide(color: Colors.grey.shade200)),
+          child: Padding(
+            padding: const EdgeInsets.all(18.0),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(color: const Color(0xFFEFF6FF), borderRadius: BorderRadius.circular(10)),
+                      child: const Icon(Icons.calendar_today_rounded, size: 22, color: Color(0xFF1E40AF)),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Text(
+                                formattedDate,
+                                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18, color: Color(0xFF0F172A)),
+                              ),
+                              const SizedBox(width: 10),
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                decoration: BoxDecoration(color: const Color(0xFFDBEAFE), borderRadius: BorderRadius.circular(6)),
+                                child: Text(
+                                  '${daySessions.length} Class Sessions',
+                                  style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFF1E40AF)),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            'Full day spreadsheet matrix. Tap any student\'s period badge to toggle Present/Absent instantly.',
+                            style: TextStyle(fontSize: 12, color: Colors.blueGrey.shade600),
+                          ),
+                        ],
+                      ),
+                    ),
+                    if (_selectedSession != null) ...[
+                      OutlinedButton.icon(
+                        icon: const Icon(Icons.arrow_back_rounded, size: 14),
+                        label: const Text('Back to Session'),
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: const Color(0xFF1E40AF),
+                          side: const BorderSide(color: Color(0xFF1E40AF)),
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                        ),
+                        onPressed: () => setState(() => _explorerViewMode = 'session'),
+                      ),
+                      const SizedBox(width: 8),
+                    ],
+                    ElevatedButton.icon(
+                      icon: const Icon(Icons.done_all_rounded, size: 14),
+                      label: const Text('Mark All Present'),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFF15803D),
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                      ),
+                      onPressed: () => _markAllDayAttendance(dateStr, 'present'),
+                    ),
+                    const SizedBox(width: 8),
+                    OutlinedButton.icon(
+                      icon: const Icon(Icons.clear_all_rounded, size: 14),
+                      label: const Text('Mark All Absent'),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: Colors.red.shade800,
+                        side: BorderSide(color: Colors.red.shade300),
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                      ),
+                      onPressed: () => _markAllDayAttendance(dateStr, 'absent'),
+                    ),
+                    const SizedBox(width: 8),
+                    OutlinedButton.icon(
+                      icon: const Icon(Icons.view_column_rounded, size: 14),
+                      label: const Text('Columns'),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: const Color(0xFF1E40AF),
+                        side: const BorderSide(color: Color(0xFF1E40AF)),
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                      ),
+                      onPressed: () => _showSessionAttributesDialog(null),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                const Divider(height: 1),
+                const SizedBox(height: 12),
+                // Quick Summary Row
+                Row(
+                  children: [
+                    _buildDayMetricPill(
+                      icon: Icons.people_outline_rounded,
+                      label: 'Enrolled',
+                      value: '${_students.length} Students',
+                      color: const Color(0xFF1E40AF),
+                      bgColor: const Color(0xFFEFF6FF),
+                    ),
+                    const SizedBox(width: 10),
+                    _buildDayMetricPill(
+                      icon: Icons.view_timeline_outlined,
+                      label: 'Periods Held',
+                      value: '${daySessions.length} Slots',
+                      color: Colors.indigo.shade800,
+                      bgColor: Colors.indigo.shade50,
+                    ),
+                    const SizedBox(width: 10),
+                    _buildDayMetricPill(
+                      icon: Icons.analytics_outlined,
+                      label: 'Day Average',
+                      value: '${dayAvgPct.toStringAsFixed(0)}%',
+                      color: dayAvgPct >= _attendanceHealthThreshold ? Colors.green.shade800 : Colors.red.shade800,
+                      bgColor: dayAvgPct >= _attendanceHealthThreshold ? Colors.green.shade50 : Colors.red.shade50,
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+
+        // Search Bar
+        TextField(
+          controller: _studentSearchController,
+          decoration: InputDecoration(
+            hintText: 'Search student by name, roll number, or phone...',
+            prefixIcon: const Icon(Icons.search_rounded),
+            suffixIcon: _studentSearchQuery.isNotEmpty
+                ? IconButton(
+                    icon: const Icon(Icons.clear_rounded, size: 18),
+                    onPressed: () {
+                      _studentSearchController.clear();
+                      updateState(() => _studentSearchQuery = '');
+                    },
+                  )
+                : null,
+            filled: true,
+            fillColor: Colors.white,
+            contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide(color: Colors.grey.shade300)),
+          ),
+          onChanged: (val) => updateState(() => _studentSearchQuery = val.trim()),
+        ),
+        const SizedBox(height: 12),
+
+        // Matrix Spreadsheet Table
+        Card(
+          color: Colors.white,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12), side: BorderSide(color: Colors.grey.shade200)),
+          child: Padding(
+            padding: const EdgeInsets.all(12.0),
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minWidth: 800),
+                child: DataTable(
+                  columnSpacing: 16,
+                  horizontalMargin: 12,
+                  headingRowColor: WidgetStateProperty.all(const Color(0xFFF8FAFC)),
+                  columns: [
+                    const DataColumn(
+                      label: Text(
+                        'Student',
+                        style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Color(0xFF1E293B)),
+                      ),
+                    ),
+                    ...daySessions.map((sess) {
+                      final slotIdx = (sess['slot_index'] as num?)?.toInt() ?? 1;
+                      final subj = _extractSubjectName(sess);
+                      final dur = sess['duration_minutes'] ?? 60;
+                      final facultyForSlot = _teachers.where((t) {
+                        final raw = t['assigned_slots'];
+                        if (raw is List && raw.isNotEmpty) {
+                          final slots = raw.map((e) => (e as num).toInt()).toList();
+                          return slots.contains(slotIdx);
+                        }
+                        return true;
+                      }).toList();
+                      final facultyNames = facultyForSlot.map((t) => t['full_name'] ?? 'Faculty').join(', ');
+
+                      return DataColumn(
+                        label: Tooltip(
+                          message: facultyNames.isNotEmpty ? '$subj ($dur min)\nFaculty: $facultyNames' : '$subj ($dur min)',
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            crossAxisAlignment: CrossAxisAlignment.center,
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                                decoration: BoxDecoration(color: const Color(0xFF1E40AF), borderRadius: BorderRadius.circular(3)),
+                                child: Text('S$slotIdx', style: const TextStyle(fontSize: 9, fontWeight: FontWeight.bold, color: Colors.white)),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(subj, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 11, color: Color(0xFF1E293B))),
+                              Text(
+                                facultyForSlot.isNotEmpty ? '${facultyForSlot.first['full_name']?.toString().split(' ').first}' : '${dur}m',
+                                style: TextStyle(
+                                  fontSize: 9,
+                                  fontWeight: facultyForSlot.isNotEmpty ? FontWeight.bold : FontWeight.normal,
+                                  color: facultyForSlot.isNotEmpty ? const Color(0xFF15803D) : Colors.grey.shade600,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    }),
+                    const DataColumn(
+                      label: Text(
+                        'Day Score',
+                        style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Color(0xFF1E293B)),
+                      ),
+                    ),
+                  ],
+                  rows: filteredStudents.map((student) {
+                    final sId = student['id'].toString();
+                    int studentAttendedToday = 0;
+
+                    final cells = <DataCell>[
+                      // Student Column
+                      DataCell(
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            CircleAvatar(
+                              radius: 13,
+                              backgroundColor: const Color(0xFFEFF6FF),
+                              child: Text(
+                                (student['full_name'] ?? 'S')[0].toUpperCase(),
+                                style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFF1E40AF)),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  student['full_name'] ?? 'Unnamed Student',
+                                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
+                                ),
+                                if (student['roll_number'] != null)
+                                  Text(
+                                    'Roll #${student['roll_number']}',
+                                    style: TextStyle(fontSize: 10, color: Colors.grey.shade600),
+                                  ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                    ];
+
+                    // Session Columns
+                    for (final sess in daySessions) {
+                      final sessId = sess['id'].toString();
+                      final matches = _allBatchAttendance.where((r) => r['student_id']?.toString() == sId && r['session_id']?.toString() == sessId);
+                      final String st = matches.isNotEmpty ? (matches.first['status']?.toString() ?? 'absent').toLowerCase() : 'absent';
+                      final bool isPresent = st == 'present' || st == 'late';
+                      if (isPresent) studentAttendedToday++;
+
+                      cells.add(
+                        DataCell(
+                          Center(
+                            child: InkWell(
+                              onTap: () => _toggleDayAttendance(
+                                studentId: sId,
+                                session: sess,
+                                newStatus: isPresent ? 'absent' : 'present',
+                              ),
+                              borderRadius: BorderRadius.circular(6),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                                decoration: BoxDecoration(
+                                  color: isPresent ? Colors.green.shade50 : Colors.red.shade50,
+                                  borderRadius: BorderRadius.circular(6),
+                                  border: Border.all(
+                                    color: isPresent ? Colors.green.shade300 : Colors.red.shade300,
+                                  ),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      isPresent ? Icons.check_circle_rounded : Icons.cancel_rounded,
+                                      size: 13,
+                                      color: isPresent ? Colors.green.shade800 : Colors.red.shade800,
+                                    ),
+                                    const SizedBox(width: 4),
+                                    Text(
+                                      isPresent ? 'Present' : 'Absent',
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.bold,
+                                        color: isPresent ? Colors.green.shade900 : Colors.red.shade900,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      );
+                    }
+
+                    // Day Score Column
+                    final double pct = daySessions.isNotEmpty ? (studentAttendedToday / daySessions.length) * 100.0 : 100.0;
+                    final Color scoreColor = pct == 100.0
+                        ? Colors.green.shade800
+                        : (pct >= _attendanceHealthThreshold ? Colors.amber.shade900 : Colors.red.shade900);
+                    final Color scoreBg = pct == 100.0
+                        ? Colors.green.shade50
+                        : (pct >= _attendanceHealthThreshold ? Colors.amber.shade50 : Colors.red.shade50);
+
+                    cells.add(
+                      DataCell(
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: scoreBg,
+                            borderRadius: BorderRadius.circular(6),
+                            border: Border.all(color: scoreColor.withValues(alpha: 0.3)),
+                          ),
+                          child: Text(
+                            '$studentAttendedToday/${daySessions.length} (${pct.toStringAsFixed(0)}%)',
+                            style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: scoreColor),
+                          ),
+                        ),
+                      ),
+                    );
+
+                    return DataRow(cells: cells);
+                  }).toList(),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  // ==========================================
+  // 📁 MONTH ATTENDANCE REGISTER OVERVIEW VIEW
+  // ==========================================
+  Widget _buildMonthOverviewView() {
+    final y = _selectedYear ?? DateTime.now().year;
+    final m = _selectedMonth ?? DateTime.now().month;
+    final monthName = _months[m - 1];
+
+    final monthSessions = _chronologicalSessions.where((s) {
+      final dt = DateTime.tryParse(s['session_date']?.toString() ?? '');
+      return dt != null && dt.year == y && dt.month == m;
+    }).toList();
+
+    final todayStr = DateTime.now().toIso8601String().split('T').first;
+    final effectiveMonthSessions = _monthScopeFilter == 'till_date'
+        ? monthSessions.where((s) => (s['session_date']?.toString() ?? '').compareTo(todayStr) <= 0).toList()
+        : monthSessions;
+
+    final filteredBySubj = _monthSubjectFilter != 'all'
+        ? effectiveMonthSessions.where((s) => _extractSubjectName(s).toLowerCase() == _monthSubjectFilter.toLowerCase()).toList()
+        : effectiveMonthSessions;
+
+    final batchStats = _getBatchAttendanceStats(customSessions: filteredBySubj);
+    final double avgPct = (batchStats['avgPercent'] as num?)?.toDouble() ?? 100.0;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        // Month Header Card
+        Card(
+          color: Colors.white,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12), side: BorderSide(color: Colors.grey.shade200)),
+          child: Padding(
+            padding: const EdgeInsets.all(18.0),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(color: const Color(0xFFEFF6FF), borderRadius: BorderRadius.circular(10)),
+                      child: const Icon(Icons.calendar_view_month_rounded, size: 22, color: Color(0xFF1E40AF)),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '$monthName $y - Monthly Register',
+                            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18, color: Color(0xFF0F172A)),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            'Monthly aggregate across all classes and subjects held in $monthName.',
+                            style: TextStyle(fontSize: 12, color: Colors.blueGrey.shade600),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                const Divider(height: 1),
+                const SizedBox(height: 12),
+                // Scope Filter: Till Date vs Full Month
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    const Text('Scope:', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF1E40AF))),
+                    ChoiceChip(
+                      label: const Text('Till Date (Held Classes)'),
+                      selected: _monthScopeFilter == 'till_date',
+                      onSelected: (val) {
+                        if (val) setState(() => _monthScopeFilter = 'till_date');
+                      },
+                      selectedColor: const Color(0xFFDBEAFE),
+                    ),
+                    ChoiceChip(
+                      label: const Text('Full Month'),
+                      selected: _monthScopeFilter == 'this_month',
+                      onSelected: (val) {
+                        if (val) setState(() => _monthScopeFilter = 'this_month');
+                      },
+                      selectedColor: const Color(0xFFDBEAFE),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                // Subject Filter Chips
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    const Text('Filter Subject:', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF1E40AF))),
+                    ChoiceChip(
+                      label: const Text('All Subjects'),
+                      selected: _monthSubjectFilter == 'all',
+                      onSelected: (val) {
+                        if (val) setState(() => _monthSubjectFilter = 'all');
+                      },
+                      selectedColor: const Color(0xFFDBEAFE),
+                    ),
+                    ..._allBatchSubjects.map((subj) {
+                      final isSel = _monthSubjectFilter.toLowerCase() == subj.toLowerCase();
+                      return ChoiceChip(
+                        label: Text(subj),
+                        selected: isSel,
+                        onSelected: (val) {
+                          if (val) setState(() => _monthSubjectFilter = subj);
+                        },
+                        selectedColor: const Color(0xFFDBEAFE),
+                      );
+                    }),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                // Month Metrics Row
+                Row(
+                  children: [
+                    _buildDayMetricPill(
+                      icon: Icons.class_outlined,
+                      label: 'Classes Conducted',
+                      value: '${filteredBySubj.length} Classes',
+                      color: const Color(0xFF1E40AF),
+                      bgColor: const Color(0xFFEFF6FF),
+                    ),
+                    const SizedBox(width: 10),
+                    _buildDayMetricPill(
+                      icon: Icons.analytics_outlined,
+                      label: 'Month Average',
+                      value: '${avgPct.toStringAsFixed(0)}%',
+                      color: avgPct >= _attendanceHealthThreshold ? Colors.green.shade800 : Colors.red.shade800,
+                      bgColor: avgPct >= _attendanceHealthThreshold ? Colors.green.shade50 : Colors.red.shade50,
+                    ),
+                    const SizedBox(width: 10),
+                    _buildDayMetricPill(
+                      icon: Icons.verified_user_outlined,
+                      label: 'Health Eligible',
+                      value: '${batchStats['eligibleCount']}/${_students.length}',
+                      color: Colors.teal.shade800,
+                      bgColor: Colors.teal.shade50,
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 14),
+
+        // Students Performance Table
+        Card(
+          color: Colors.white,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12), side: BorderSide(color: Colors.grey.shade200)),
+          child: Padding(
+            padding: const EdgeInsets.all(16.0),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Student Performance ($monthName $y)',
+                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: Color(0xFF1E293B)),
+                ),
+                const SizedBox(height: 12),
+                ListView.separated(
+                  shrinkWrap: true,
+                  physics: const NeverScrollableScrollPhysics(),
+                  itemCount: _students.length,
+                  separatorBuilder: (context, index) => const Divider(height: 1),
+                  itemBuilder: (ctx, i) {
+                    final student = _students[i];
+                    final sId = student['id'].toString();
+                    final stats = _getStudentAttendanceStats(sId, customSessions: filteredBySubj);
+                    final pct = (stats['percent'] as num?)?.toDouble() ?? 100.0;
+                    final attended = (stats['attended'] as num?)?.toInt() ?? 0;
+                    final total = (stats['total'] as num?)?.toInt() ?? 0;
+
+                    return Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 8.0),
+                      child: Row(
+                        children: [
+                          CircleAvatar(
+                            radius: 15,
+                            backgroundColor: const Color(0xFFEFF6FF),
+                            child: Text(
+                              (student['full_name'] ?? 'S')[0].toUpperCase(),
+                              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF1E40AF)),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            flex: 3,
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(student['full_name'] ?? 'Unnamed', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                                if (student['roll_number'] != null)
+                                  Text('Roll #${student['roll_number']}', style: TextStyle(fontSize: 11, color: Colors.grey.shade600)),
+                              ],
+                            ),
+                          ),
+                          Expanded(
+                            flex: 4,
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                  children: [
+                                    Text('$attended of $total attended', style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600)),
+                                    Text('${pct.toStringAsFixed(0)}%', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: pct >= _attendanceHealthThreshold ? Colors.green.shade800 : Colors.red.shade800)),
+                                  ],
+                                ),
+                                const SizedBox(height: 4),
+                                LinearProgressIndicator(
+                                  value: total > 0 ? (attended / total) : 1.0,
+                                  minHeight: 5,
+                                  borderRadius: BorderRadius.circular(3),
+                                  backgroundColor: Colors.grey.shade100,
+                                  valueColor: AlwaysStoppedAnimation<Color>(pct >= _attendanceHealthThreshold ? const Color(0xFF15803D) : const Color(0xFFDC2626)),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 16),
+                          _buildAttendanceBadge(stats),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  // ==========================================
+  // 📁 ANNUAL ACADEMIC YEAR OVERVIEW VIEW
+  // ==========================================
+  Widget _buildYearOverviewView() {
+    final y = _selectedYear ?? DateTime.now().year;
+
+    final yearSessions = _chronologicalSessions.where((s) {
+      final dt = DateTime.tryParse(s['session_date']?.toString() ?? '');
+      if (dt == null || dt.year != y) return false;
+      if (_yearSelectedMonth != null && dt.month != _yearSelectedMonth) return false;
+      return true;
+    }).toList();
+
+    final filteredBySubj = _yearSubjectFilter != 'all'
+        ? yearSessions.where((s) => _extractSubjectName(s).toLowerCase() == _yearSubjectFilter.toLowerCase()).toList()
+        : yearSessions;
+
+    final batchStats = _getBatchAttendanceStats(customSessions: filteredBySubj);
+    final double avgPct = (batchStats['avgPercent'] as num?)?.toDouble() ?? 100.0;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        // Year Header Card
+        Card(
+          color: Colors.white,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12), side: BorderSide(color: Colors.grey.shade200)),
+          child: Padding(
+            padding: const EdgeInsets.all(18.0),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(color: const Color(0xFFFEF3C7), borderRadius: BorderRadius.circular(10)),
+                      child: Icon(Icons.date_range_rounded, size: 22, color: Colors.amber.shade800),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '$y Academic Year Overview',
+                            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18, color: Color(0xFF0F172A)),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            'Annual attendance overview and multi-month performance register.',
+                            style: TextStyle(fontSize: 12, color: Colors.blueGrey.shade600),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                const Divider(height: 1),
+                const SizedBox(height: 12),
+                // Month Filter Chips
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    const Text('Month Filter:', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF1E40AF))),
+                    ChoiceChip(
+                      label: const Text('All Months'),
+                      selected: _yearSelectedMonth == null,
+                      onSelected: (val) {
+                        if (val) setState(() => _yearSelectedMonth = null);
+                      },
+                      selectedColor: const Color(0xFFDBEAFE),
+                    ),
+                    ...List.generate(12, (idx) {
+                      final monthNum = idx + 1;
+                      final count = _sessions.where((s) {
+                        final dt = DateTime.tryParse(s['session_date']?.toString() ?? '');
+                        return dt != null && dt.year == y && dt.month == monthNum;
+                      }).length;
+                      if (count == 0) return const SizedBox.shrink();
+                      final isSel = _yearSelectedMonth == monthNum;
+                      return ChoiceChip(
+                        label: Text('${_monthsShort[idx]} ($count)'),
+                        selected: isSel,
+                        onSelected: (val) {
+                          setState(() => _yearSelectedMonth = val ? monthNum : null);
+                        },
+                        selectedColor: const Color(0xFFDBEAFE),
+                      );
+                    }),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                // Subject Filter Chips
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    const Text('Subject Filter:', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF1E40AF))),
+                    ChoiceChip(
+                      label: const Text('All Subjects'),
+                      selected: _yearSubjectFilter == 'all',
+                      onSelected: (val) {
+                        if (val) setState(() => _yearSubjectFilter = 'all');
+                      },
+                      selectedColor: const Color(0xFFDBEAFE),
+                    ),
+                    ..._allBatchSubjects.map((subj) {
+                      final isSel = _yearSubjectFilter.toLowerCase() == subj.toLowerCase();
+                      return ChoiceChip(
+                        label: Text(subj),
+                        selected: isSel,
+                        onSelected: (val) {
+                          if (val) setState(() => _yearSubjectFilter = subj);
+                        },
+                        selectedColor: const Color(0xFFDBEAFE),
+                      );
+                    }),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                // Metrics Row
+                Row(
+                  children: [
+                    _buildDayMetricPill(
+                      icon: Icons.school_outlined,
+                      label: 'Classes Conducted',
+                      value: '${filteredBySubj.length} Classes',
+                      color: const Color(0xFF1E40AF),
+                      bgColor: const Color(0xFFEFF6FF),
+                    ),
+                    const SizedBox(width: 10),
+                    _buildDayMetricPill(
+                      icon: Icons.analytics_outlined,
+                      label: 'Annual Average',
+                      value: '${avgPct.toStringAsFixed(0)}%',
+                      color: avgPct >= _attendanceHealthThreshold ? Colors.green.shade800 : Colors.red.shade800,
+                      bgColor: avgPct >= _attendanceHealthThreshold ? Colors.green.shade50 : Colors.red.shade50,
+                    ),
+                    const SizedBox(width: 10),
+                    _buildDayMetricPill(
+                      icon: Icons.verified_user_outlined,
+                      label: 'Eligible Students',
+                      value: '${batchStats['eligibleCount']}/${_students.length}',
+                      color: Colors.teal.shade800,
+                      bgColor: Colors.teal.shade50,
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 14),
+
+        // Students Annual Standing Table
+        Card(
+          color: Colors.white,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12), side: BorderSide(color: Colors.grey.shade200)),
+          child: Padding(
+            padding: const EdgeInsets.all(16.0),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Annual Student Standings ($y)',
+                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: Color(0xFF1E293B)),
+                ),
+                const SizedBox(height: 12),
+                ListView.separated(
+                  shrinkWrap: true,
+                  physics: const NeverScrollableScrollPhysics(),
+                  itemCount: _students.length,
+                  separatorBuilder: (context, index) => const Divider(height: 1),
+                  itemBuilder: (ctx, i) {
+                    final student = _students[i];
+                    final sId = student['id'].toString();
+                    final stats = _getStudentAttendanceStats(sId, customSessions: filteredBySubj);
+                    final pct = (stats['percent'] as num?)?.toDouble() ?? 100.0;
+                    final attended = (stats['attended'] as num?)?.toInt() ?? 0;
+                    final total = (stats['total'] as num?)?.toInt() ?? 0;
+
+                    return Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 8.0),
+                      child: Row(
+                        children: [
+                          CircleAvatar(
+                            radius: 15,
+                            backgroundColor: const Color(0xFFEFF6FF),
+                            child: Text(
+                              (student['full_name'] ?? 'S')[0].toUpperCase(),
+                              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF1E40AF)),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            flex: 3,
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(student['full_name'] ?? 'Unnamed', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                                if (student['roll_number'] != null)
+                                  Text('Roll #${student['roll_number']}', style: TextStyle(fontSize: 11, color: Colors.grey.shade600)),
+                              ],
+                            ),
+                          ),
+                          Expanded(
+                            flex: 4,
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                  children: [
+                                    Text('$attended of $total attended', style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600)),
+                                    Text('${pct.toStringAsFixed(0)}%', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: pct >= _attendanceHealthThreshold ? Colors.green.shade800 : Colors.red.shade800)),
+                                  ],
+                                ),
+                                const SizedBox(height: 4),
+                                LinearProgressIndicator(
+                                  value: total > 0 ? (attended / total) : 1.0,
+                                  minHeight: 5,
+                                  borderRadius: BorderRadius.circular(3),
+                                  backgroundColor: Colors.grey.shade100,
+                                  valueColor: AlwaysStoppedAnimation<Color>(pct >= _attendanceHealthThreshold ? const Color(0xFF15803D) : const Color(0xFFDC2626)),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 16),
+                          _buildAttendanceBadge(stats),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildDayMetricPill({
+    required IconData icon,
+    required String label,
+    required String value,
+    required Color color,
+    required Color bgColor,
+  }) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: bgColor,
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: color.withValues(alpha: 0.3)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 14, color: color),
+          const SizedBox(width: 6),
+          Text('$label: ', style: TextStyle(fontSize: 11, color: Colors.blueGrey.shade800)),
+          Text(value, style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: color)),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _toggleDayAttendance({
+    required String studentId,
+    required Map<String, dynamic> session,
+    required String newStatus,
+  }) async {
+    final sId = session['id'].toString();
+    final sDate = session['session_date']?.toString() ?? _selectedDateStr ?? '';
+
+    setState(() {
+      final existingIdx = _allBatchAttendance.indexWhere(
+        (r) => r['student_id']?.toString() == studentId && r['session_id']?.toString() == sId,
+      );
+      if (existingIdx != -1) {
+        _allBatchAttendance[existingIdx]['status'] = newStatus;
+      } else {
+        _allBatchAttendance.add({
+          'batch_id': widget.batch['id'],
+          'session_id': sId,
+          'student_id': studentId,
+          'session_date': sDate,
+          'status': newStatus,
+        });
+      }
+      _invalidateOptimizationCaches();
+      if (_selectedSession?['id']?.toString() == sId) {
+        _tempAttendanceStatus[studentId] = newStatus;
+      }
+    });
+
+    try {
+      await supabase.from('attendance_records').upsert({
+        'batch_id': widget.batch['id'],
+        'session_id': sId,
+        'student_id': studentId,
+        'session_date': sDate,
+        'status': newStatus,
+        'verification_mode': 'manual',
+        'updated_at': DateTime.now().toIso8601String(),
+      }, onConflict: 'student_id, session_id');
+    } catch (e) {
+      debugPrint('Error updating day attendance: $e');
+    }
+  }
+
+  Future<void> _markAllDayAttendance(String dateStr, String targetStatus) async {
+    final daySessions = _sessions.where((s) => s['session_date']?.toString() == dateStr).toList();
+    if (daySessions.isEmpty || _students.isEmpty) return;
+
+    final recordsToUpsert = <Map<String, dynamic>>[];
+    final nowIso = DateTime.now().toIso8601String();
+
+    setState(() {
+      for (final sess in daySessions) {
+        final sessId = sess['id'].toString();
+        for (final st in _students) {
+          final stId = st['id'].toString();
+          final existingIdx = _allBatchAttendance.indexWhere(
+            (r) => r['student_id']?.toString() == stId && r['session_id']?.toString() == sessId,
+          );
+          if (existingIdx != -1) {
+            _allBatchAttendance[existingIdx]['status'] = targetStatus;
+          } else {
+            _allBatchAttendance.add({
+              'batch_id': widget.batch['id'],
+              'session_id': sessId,
+              'student_id': stId,
+              'session_date': dateStr,
+              'status': targetStatus,
+            });
+          }
+          if (_selectedSession?['id']?.toString() == sessId) {
+            _tempAttendanceStatus[stId] = targetStatus;
+          }
+
+          recordsToUpsert.add({
+            'batch_id': widget.batch['id'],
+            'session_id': sessId,
+            'student_id': stId,
+            'session_date': dateStr,
+            'status': targetStatus,
+            'verification_mode': 'manual',
+            'updated_at': nowIso,
+          });
+        }
+      }
+      _invalidateOptimizationCaches();
+    });
+
+    try {
+      await supabase.from('attendance_records').upsert(recordsToUpsert, onConflict: 'student_id, session_id');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Marked all students as ${targetStatus.toUpperCase()} for all ${daySessions.length} sessions on $dateStr.'),
+            backgroundColor: targetStatus == 'present' ? const Color(0xFF15803D) : const Color(0xFFDC2626),
+          ),
+        );
+      }
+    } catch (e) {
+      debugPrint('Error marking all day attendance: $e');
+    }
   }
 }

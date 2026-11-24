@@ -167,12 +167,14 @@ class _OwnerDashboardScreenState extends State<OwnerDashboardScreen> {
 
     DateTime? minAllowedEndDate;
     String? maxStudentName;
+    DateTime? maxAllowedStartDate;
+    String? earliestItemDesc;
 
     if (isEditing) {
       try {
         final feeRes = await supabase
             .from('batch_fee_records')
-            .select('end_date, student_id')
+            .select('start_date, end_date, student_id')
             .eq('batch_id', batch['id']);
         final List feeList = feeRes as List;
         if (feeList.isNotEmpty) {
@@ -196,6 +198,41 @@ class _OwnerDashboardScreenState extends State<OwnerDashboardScreen> {
                     maxStudentName = studentNameMap[f['student_id']?.toString()] ?? 'Enrolled student';
                   }
                 }
+              }
+              final startStr = f['start_date']?.toString();
+              if (startStr != null) {
+                final dt = DateTime.tryParse(startStr);
+                if (dt != null) {
+                  final midnight = DateTime(dt.year, dt.month, dt.day);
+                  if (maxAllowedStartDate == null || midnight.isBefore(maxAllowedStartDate)) {
+                    maxAllowedStartDate = midnight;
+                    earliestItemDesc = 'Student enrollment (${studentNameMap[f['student_id']?.toString()] ?? 'Student'})';
+                  }
+                }
+              }
+            }
+          }
+        }
+
+        final sessRes = await supabase
+            .from('class_sessions')
+            .select('session_date, title')
+            .eq('batch_id', batch['id']);
+        final List sessList = sessRes as List;
+        for (final sess in sessList) {
+          final sDateStr = sess['session_date']?.toString();
+          if (sDateStr != null) {
+            final dt = DateTime.tryParse(sDateStr);
+            if (dt != null) {
+              final midnight = DateTime(dt.year, dt.month, dt.day);
+              if (minAllowedEndDate == null || midnight.isAfter(minAllowedEndDate)) {
+                minAllowedEndDate = midnight;
+                maxStudentName = 'Scheduled class session';
+              }
+              if (maxAllowedStartDate == null || midnight.isBefore(maxAllowedStartDate)) {
+                maxAllowedStartDate = midnight;
+                final sTitle = sess['title']?.toString();
+                earliestItemDesc = 'Class session "${(sTitle != null && sTitle.isNotEmpty) ? sTitle : "Class"}"';
               }
             }
           }
@@ -237,6 +274,7 @@ class _OwnerDashboardScreenState extends State<OwnerDashboardScreen> {
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) {
           final isBlocked = minAllowedEndDate != null && endDate.isBefore(minAllowedEndDate);
+          final isStartBlocked = maxAllowedStartDate != null && startDate.isAfter(maxAllowedStartDate);
 
           return AlertDialog(
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
@@ -406,26 +444,41 @@ class _OwnerDashboardScreenState extends State<OwnerDashboardScreen> {
                             style: OutlinedButton.styleFrom(
                               backgroundColor: Colors.white,
                               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-                              side: BorderSide(color: Colors.grey.shade300),
+                              side: BorderSide(
+                                color: isStartBlocked ? Colors.red.shade400 : Colors.grey.shade300,
+                                width: isStartBlocked ? 1.5 : 1.0,
+                              ),
                               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                             ),
-                            icon: const Icon(Icons.calendar_today_rounded, size: 16, color: Color(0xFF1E40AF)),
+                            icon: Icon(
+                              Icons.calendar_today_rounded,
+                              size: 16,
+                              color: isStartBlocked ? Colors.red : const Color(0xFF1E40AF),
+                            ),
                             label: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 const Text('Start Date', style: TextStyle(fontSize: 10, color: Colors.grey)),
                                 Text(
                                   _formatDate(startDate),
-                                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.black87),
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.bold,
+                                    color: isStartBlocked ? Colors.red.shade900 : Colors.black87,
+                                  ),
                                 ),
                               ],
                             ),
                             onPressed: () async {
+                              final pickerLastDate = (maxAllowedStartDate != null && maxAllowedStartDate.isBefore(endDate))
+                                  ? maxAllowedStartDate
+                                  : endDate;
+                              final initial = startDate.isAfter(pickerLastDate) ? pickerLastDate : startDate;
                               final picked = await showDatePicker(
                                 context: ctx,
-                                initialDate: startDate,
+                                initialDate: initial,
                                 firstDate: DateTime(2020),
-                                lastDate: DateTime(2040),
+                                lastDate: pickerLastDate,
                               );
                               if (picked != null) {
                                 setDialogState(() {
@@ -489,6 +542,52 @@ class _OwnerDashboardScreenState extends State<OwnerDashboardScreen> {
                         ),
                       ],
                     ),
+                    if (isStartBlocked) ...[
+                      const SizedBox(height: 10),
+                      Container(
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: Colors.red.shade50,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: Colors.red.shade200),
+                        ),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Icon(Icons.warning_amber_rounded, size: 18, color: Colors.red),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                'Cannot move batch start date forward to ${_formatDate(startDate)}. $earliestItemDesc already exists on ${_formatDate(maxAllowedStartDate)}. The batch start date must be on or before ${_formatDate(maxAllowedStartDate)} (or delete that item first).',
+                                style: const TextStyle(fontSize: 11, color: Colors.red, fontWeight: FontWeight.w600, height: 1.35),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ] else if (maxAllowedStartDate != null) ...[
+                      const SizedBox(height: 10),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFF1F5F9),
+                          borderRadius: BorderRadius.circular(6),
+                          border: Border.all(color: Colors.blueGrey.shade200),
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(Icons.shield_outlined, size: 15, color: Color(0xFF1E40AF)),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                'Maximum allowed start date: ${_formatDate(maxAllowedStartDate)} ($earliestItemDesc scheduled on this date)',
+                                style: const TextStyle(fontSize: 11, color: Color(0xFF1E293B), fontWeight: FontWeight.w500),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
                     if (isBlocked) ...[
                       const SizedBox(height: 10),
                       Container(
@@ -578,12 +677,12 @@ class _OwnerDashboardScreenState extends State<OwnerDashboardScreen> {
             TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
             ElevatedButton(
               style: ElevatedButton.styleFrom(
-                backgroundColor: isBlocked ? Colors.grey : const Color(0xFF1E40AF),
+                backgroundColor: (isBlocked || isStartBlocked) ? Colors.grey : const Color(0xFF1E40AF),
                 foregroundColor: Colors.white,
                 padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
               ),
-              onPressed: isBlocked
+              onPressed: (isBlocked || isStartBlocked)
                   ? null
                   : () async {
                 final name = nameController.text.trim();

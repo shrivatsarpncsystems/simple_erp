@@ -449,10 +449,33 @@ extension _BatchRosterTabPart on _BatchControlCenterScreenState {
                     onTap: () => _showEditTeacherDialog(t),
                   ),
                   title: Text(t['full_name'] ?? 'Teacher', style: const TextStyle(fontWeight: FontWeight.bold)),
-                  subtitle: Text('${t['email']} • Privileges: '
-                      '${t['can_add_teachers'] ? 'Add Teachers, ' : ''}'
-                      '${t['can_add_students'] ? 'Add Students, ' : ''}'
-                      '${t['can_edit_saved_attendance'] ? 'Edit Attendance' : 'View Attendance'}'),
+                  subtitle: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const SizedBox(height: 2),
+                      Text('${t['email']}${t['phone'] != null ? ' • ${t['phone']}' : ''}', style: TextStyle(fontSize: 12, color: Colors.grey.shade700)),
+                      const SizedBox(height: 5),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 4,
+                        children: [
+                          _buildTeacherSubjectBadge(t),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: Colors.grey.shade100,
+                              borderRadius: BorderRadius.circular(4),
+                              border: Border.all(color: Colors.grey.shade300),
+                            ),
+                            child: Text(
+                              'Privileges: ${t['can_add_teachers'] == true ? 'Add Faculty, ' : ''}${t['can_add_students'] == true ? 'Add Students, ' : ''}${t['can_edit_saved_attendance'] == true ? 'Edit Attendance' : 'View Attendance'}',
+                              style: TextStyle(fontSize: 11, color: Colors.blueGrey.shade700),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
                   trailing: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
@@ -1405,6 +1428,49 @@ extension _BatchRosterTabPart on _BatchControlCenterScreenState {
     );
   }
 
+  Widget _buildTeacherSubjectBadge(Map<String, dynamic> t) {
+    final rawSlots = t['assigned_slots'];
+    final List<int> assignedSlots = (rawSlots is List) ? rawSlots.map((e) => (e as num).toInt()).toList() : [];
+    final effectiveTemplates = _getEffectiveDailySessionTemplates();
+    final bool isAll = assignedSlots.isEmpty;
+    String label = 'All Subjects / Sessions';
+    if (!isAll) {
+      final names = assignedSlots.map((s) {
+        final tmpl = effectiveTemplates.firstWhere((e) => e['slot'] == s, orElse: () => {'name': 'Slot #$s'});
+        return _extractSubjectName({'slot_name': tmpl['name']});
+      }).toList();
+      label = names.join(', ');
+    }
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+      decoration: BoxDecoration(
+        color: isAll ? const Color(0xFFEFF6FF) : const Color(0xFFF0FDF4),
+        borderRadius: BorderRadius.circular(4),
+        border: Border.all(color: isAll ? const Color(0xFFBFDBFE) : const Color(0xFFBBF7D0)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            isAll ? Icons.all_inclusive_rounded : Icons.menu_book_rounded,
+            size: 12,
+            color: isAll ? const Color(0xFF1E40AF) : const Color(0xFF16A34A),
+          ),
+          const SizedBox(width: 4),
+          Text(
+            isAll ? 'Authorized: All Subjects' : 'Authorized: $label',
+            style: TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.bold,
+              color: isAll ? const Color(0xFF1E40AF) : const Color(0xFF15803D),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   // Add Teacher Dialog (with roles & privileges)
   void _showAddTeacherDialog() {
     final nameCtrl = TextEditingController();
@@ -1413,6 +1479,7 @@ extension _BatchRosterTabPart on _BatchControlCenterScreenState {
     bool showPassword = false;
     String currentTeacherCountryCode = _selectedCountryCode;
     final phoneCtrl = TextEditingController();
+    final List<int> assignedSlots = [];
     bool canAddTeachers = false;
     bool canAddStudents = true;
     bool canDeleteStudents = false;
@@ -1497,6 +1564,55 @@ extension _BatchRosterTabPart on _BatchControlCenterScreenState {
                     phoneController: phoneCtrl,
                   ),
                   const SizedBox(height: 18),
+                  const Text('Subject & Session Attendance Authorization:', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                  const SizedBox(height: 4),
+                  const Text('Specify which class sessions / subjects this teacher is authorized to conduct attendance for:', style: TextStyle(fontSize: 11, color: Colors.blueGrey)),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      ChoiceChip(
+                        label: const Text('All Sessions (All Subjects)', style: TextStyle(fontSize: 12)),
+                        selected: assignedSlots.isEmpty,
+                        selectedColor: const Color(0xFF1E40AF),
+                        labelStyle: TextStyle(
+                          color: assignedSlots.isEmpty ? Colors.white : const Color(0xFF1E40AF),
+                          fontWeight: assignedSlots.isEmpty ? FontWeight.bold : FontWeight.normal,
+                        ),
+                        onSelected: (selected) {
+                          if (selected) {
+                            setDialogState(() => assignedSlots.clear());
+                          }
+                        },
+                      ),
+                      ..._getEffectiveDailySessionTemplates().map((tmpl) {
+                        final slotNum = (tmpl['slot'] as num).toInt();
+                        final cleanSubject = _extractSubjectName({'slot_name': tmpl['name']});
+                        final isSelected = assignedSlots.contains(slotNum);
+                        return FilterChip(
+                          label: Text('Slot $slotNum: $cleanSubject', style: TextStyle(fontSize: 12, fontWeight: isSelected ? FontWeight.bold : FontWeight.normal)),
+                          selected: isSelected,
+                          selectedColor: const Color(0xFFDBEAFE),
+                          checkmarkColor: const Color(0xFF1E40AF),
+                          labelStyle: TextStyle(color: isSelected ? const Color(0xFF1E40AF) : const Color(0xFF334155)),
+                          onSelected: (selected) {
+                            setDialogState(() {
+                              if (selected) {
+                                if (!assignedSlots.contains(slotNum)) {
+                                  assignedSlots.add(slotNum);
+                                  assignedSlots.sort();
+                                }
+                              } else {
+                                assignedSlots.remove(slotNum);
+                              }
+                            });
+                          },
+                        );
+                      }),
+                    ],
+                  ),
+                  const SizedBox(height: 18),
                   const Text('Teacher Privileges / Permissions:', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
                   SwitchListTile(
                     title: const Text('Can Add Other Teachers', style: TextStyle(fontSize: 13)),
@@ -1541,6 +1657,7 @@ extension _BatchRosterTabPart on _BatchControlCenterScreenState {
                   'email': email,
                   'password': passwordCtrl.text.trim().isNotEmpty ? passwordCtrl.text.trim() : _generateRandomPassword('Teacher'),
                   'phone': savedPhone,
+                  'assigned_slots': assignedSlots,
                   'can_add_teachers': canAddTeachers,
                   'can_add_students': canAddStudents,
                   'can_delete_students': canDeleteStudents,
@@ -1990,6 +2107,8 @@ extension _BatchRosterTabPart on _BatchControlCenterScreenState {
     bool canAddStudents = teacher['can_add_students'] == true;
     bool canDeleteStudents = teacher['can_delete_students'] == true;
     bool canEditAttendance = teacher['can_edit_saved_attendance'] == true;
+    final rawSlots = teacher['assigned_slots'];
+    final List<int> assignedSlots = (rawSlots is List) ? rawSlots.map((e) => (e as num).toInt()).toList() : [];
 
     showDialog(
       context: context,
@@ -2133,6 +2252,55 @@ extension _BatchRosterTabPart on _BatchControlCenterScreenState {
                     phoneController: phoneCtrl,
                   ),
                   const SizedBox(height: 18),
+                  const Text('Subject & Session Attendance Authorization:', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                  const SizedBox(height: 4),
+                  const Text('Specify which class sessions / subjects this teacher is authorized to conduct attendance for:', style: TextStyle(fontSize: 11, color: Colors.blueGrey)),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      ChoiceChip(
+                        label: const Text('All Sessions (All Subjects)', style: TextStyle(fontSize: 12)),
+                        selected: assignedSlots.isEmpty,
+                        selectedColor: const Color(0xFF1E40AF),
+                        labelStyle: TextStyle(
+                          color: assignedSlots.isEmpty ? Colors.white : const Color(0xFF1E40AF),
+                          fontWeight: assignedSlots.isEmpty ? FontWeight.bold : FontWeight.normal,
+                        ),
+                        onSelected: (selected) {
+                          if (selected) {
+                            setDialogState(() => assignedSlots.clear());
+                          }
+                        },
+                      ),
+                      ..._getEffectiveDailySessionTemplates().map((tmpl) {
+                        final slotNum = (tmpl['slot'] as num).toInt();
+                        final cleanSubject = _extractSubjectName({'slot_name': tmpl['name']});
+                        final isSelected = assignedSlots.contains(slotNum);
+                        return FilterChip(
+                          label: Text('Slot $slotNum: $cleanSubject', style: TextStyle(fontSize: 12, fontWeight: isSelected ? FontWeight.bold : FontWeight.normal)),
+                          selected: isSelected,
+                          selectedColor: const Color(0xFFDBEAFE),
+                          checkmarkColor: const Color(0xFF1E40AF),
+                          labelStyle: TextStyle(color: isSelected ? const Color(0xFF1E40AF) : const Color(0xFF334155)),
+                          onSelected: (selected) {
+                            setDialogState(() {
+                              if (selected) {
+                                if (!assignedSlots.contains(slotNum)) {
+                                  assignedSlots.add(slotNum);
+                                  assignedSlots.sort();
+                                }
+                              } else {
+                                assignedSlots.remove(slotNum);
+                              }
+                            });
+                          },
+                        );
+                      }),
+                    ],
+                  ),
+                  const SizedBox(height: 18),
                   const Text('Teacher Privileges / Permissions:', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
                   SwitchListTile(
                     title: const Text('Can Add Other Teachers', style: TextStyle(fontSize: 13)),
@@ -2177,6 +2345,7 @@ extension _BatchRosterTabPart on _BatchControlCenterScreenState {
                     'email': email,
                     'password': changePassword && newPasswordCtrl.text.trim().isNotEmpty ? newPasswordCtrl.text.trim() : teacher['password'],
                     'phone': savedPhone,
+                    'assigned_slots': assignedSlots,
                     'can_add_teachers': canAddTeachers,
                     'can_add_students': canAddStudents,
                     'can_delete_students': canDeleteStudents,

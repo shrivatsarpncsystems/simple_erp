@@ -128,6 +128,17 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
   final Set<int> _loadedTabs = {0};
   bool _isLoading = true;
 
+  // Hierarchical Session Explorer Navigation & Contextual Scopes
+  String _explorerViewMode = 'session'; // 'session', 'date', 'month', 'year'
+  String? _selectedDateStr;
+  int? _selectedYear;
+  int? _selectedMonth;
+  String _sessionStatsScope = 'subject_till_date'; // 'subject_till_date', 'overall_till_date', 'all_term'
+  String _monthSubjectFilter = 'all';
+  String _monthScopeFilter = 'till_date'; // 'till_date', 'this_month'
+  String _yearSubjectFilter = 'all';
+  int? _yearSelectedMonth; // null = all months
+
   // Batch Configuration Cache (backed by safe getters to be 100% resilient across Hot Reloads & state updates)
   Map<String, dynamic>? _attendanceConfigInternal;
   Map<String, dynamic> get _attendanceConfig {
@@ -158,13 +169,37 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
   int get _dailySessionsCount {
     final val = _attendanceConfig['daily_sessions_count'];
     if (val is num && val.toInt() >= 1) return val.toInt();
+    if (_sessions.isNotEmpty) {
+      int maxSlot = 1;
+      for (final s in _sessions) {
+        final slot = (s['slot_index'] as num?)?.toInt() ?? 1;
+        if (slot > maxSlot) maxSlot = slot;
+      }
+      return maxSlot;
+    }
     return 1;
   }
 
   List<Map<String, dynamic>> get _dailySessionTemplates {
     final raw = _attendanceConfig['daily_session_templates'];
-    if (raw is List) {
+    if (raw is List && raw.isNotEmpty) {
       return List<Map<String, dynamic>>.from(raw.map((e) => Map<String, dynamic>.from(e is Map ? e : {})));
+    }
+    if (_sessions.isNotEmpty) {
+      final slotMap = <int, Map<String, dynamic>>{};
+      for (final s in _sessions) {
+        final slot = (s['slot_index'] as num?)?.toInt() ?? 1;
+        if (!slotMap.containsKey(slot)) {
+          final cleanTitle = _extractSubjectName(s);
+          slotMap[slot] = {
+            'slot': slot,
+            'name': '$cleanTitle #(subject_auto)',
+            'duration': (s['duration_minutes'] as num?)?.toInt() ?? 60,
+          };
+        }
+      }
+      final sortedSlots = slotMap.keys.toList()..sort();
+      return sortedSlots.map((k) => slotMap[k]!).toList();
     }
     return [
       {'slot': 1, 'name': 'Session #(auto)', 'duration': 60},
@@ -199,7 +234,12 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
   final Map<int, TextEditingController> _slotNameControllers = {};
   TextEditingController _getSlotNameController(int slot, String initialText) {
     final existing = _slotNameControllers[slot];
-    if (existing != null) return existing;
+    if (existing != null) {
+      if ((existing.text.isEmpty || existing.text.startsWith('Session #')) && initialText.isNotEmpty && !initialText.startsWith('Session #')) {
+        existing.text = initialText;
+      }
+      return existing;
+    }
     final ctrl = TextEditingController(text: initialText);
     _slotNameControllers[slot] = ctrl;
     return ctrl;
@@ -733,6 +773,7 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
     _attendedCountCache = null;
     _studentJoiningDateCache = null;
     _studentLatestFeePlanCache = null;
+    _slotNameControllers.clear();
     _invalidateTabCaches();
   }
 
@@ -1153,12 +1194,21 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
 
       // 2. If requested, also update batch default so future classes inherit it
       if (updateBatchDefault) {
+        final currentBatchConfig = Map<String, dynamic>.from(_attendanceConfig);
+        // Only update attendance mode & displayed attributes for future sessions
+        // Strictly preserve daily_sessions_count & daily_session_templates!
+        if (updatedConfig['attendance_mode'] != null) {
+          currentBatchConfig['attendance_mode'] = updatedConfig['attendance_mode'];
+        }
+        if (updatedConfig['displayed_attributes'] != null) {
+          currentBatchConfig['displayed_attributes'] = updatedConfig['displayed_attributes'];
+        }
         await supabase.from('batches').update({
-          'attendance_config': updatedConfig,
+          'attendance_config': currentBatchConfig,
           'class_mode': mode,
           'online_meeting_url': mode == 'physical' ? null : meetingUrl,
         }).eq('id', widget.batch['id']);
-        _attendanceConfig = Map<String, dynamic>.from(updatedConfig);
+        _attendanceConfig = currentBatchConfig;
       }
 
       if (mounted) {
@@ -1284,8 +1334,14 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
         if (batchData['end_date'] != null) {
           widget.batch['end_date'] = batchData['end_date'];
         }
+        if (batchData['class_mode'] != null) {
+          widget.batch['class_mode'] = batchData['class_mode'];
+        }
         if (batchData['attendance_config'] is Map) {
           _attendanceConfig = Map<String, dynamic>.from(batchData['attendance_config']);
+          if (batchData['class_mode'] != null && _attendanceConfig['attendance_mode'] == null) {
+            _attendanceConfig['attendance_mode'] = batchData['class_mode'];
+          }
         }
         if (batchData['registration_config'] is Map) {
           _registrationConfig = Map<String, dynamic>.from(batchData['registration_config']);
@@ -1350,6 +1406,32 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
     }
   }
 
+  void _selectDate(String dateStr) {
+    setState(() {
+      _explorerViewMode = 'date';
+      _selectedDateStr = dateStr;
+      _activeCard = 0;
+    });
+  }
+
+  void _selectMonth(int year, int month) {
+    setState(() {
+      _explorerViewMode = 'month';
+      _selectedYear = year;
+      _selectedMonth = month;
+      _activeCard = 0;
+    });
+  }
+
+  void _selectYear(int year) {
+    setState(() {
+      _explorerViewMode = 'year';
+      _selectedYear = year;
+      _yearSelectedMonth = null;
+      _activeCard = 0;
+    });
+  }
+
   // Load attendance records for the selected session
   Future<void> _selectSession(Map<String, dynamic> session) async {
     final idx = _sessions.indexWhere((s) => s['id'] == session['id']);
@@ -1357,6 +1439,7 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
 
     setState(() {
       _selectedSession = latestSession;
+      _explorerViewMode = 'session';
       _tempAttendanceStatus.clear();
       _attendanceFilterStatus = 'total';
       _activeCard = 0;
@@ -1564,7 +1647,21 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
       return 60;
     }
 
-    DateTime selectedDate = DateTime.now();
+    final startStr = widget.batch['start_date']?.toString();
+    final endStr = widget.batch['end_date']?.toString();
+    final rawStart = startStr != null ? DateTime.tryParse(startStr) : null;
+    final rawEnd = endStr != null ? DateTime.tryParse(endStr) : null;
+    final DateTime? batchStart = rawStart != null ? DateTime(rawStart.year, rawStart.month, rawStart.day) : null;
+    final DateTime? batchEnd = rawEnd != null ? DateTime(rawEnd.year, rawEnd.month, rawEnd.day) : null;
+
+    final today = DateTime.now();
+    DateTime selectedDate = DateTime(today.year, today.month, today.day);
+    if (batchStart != null && selectedDate.isBefore(batchStart)) {
+      selectedDate = batchStart;
+    } else if (batchEnd != null && selectedDate.isAfter(batchEnd)) {
+      selectedDate = batchEnd;
+    }
+
     int nextSlot = getNextSlot(selectedDate);
     String autoTitle = getDefaultTitleForSlot(nextSlot, selectedDate);
     final titleController = TextEditingController(text: autoTitle);
@@ -1580,6 +1677,11 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
           final isExceeding = existingOnDate.length >= dailyCount;
           final currentSlot = existingOnDate.length + 1;
           final slotTemplateName = (currentSlot <= templates.length) ? templates[currentSlot - 1]['name'] : null;
+
+          final bool isBeforeBatchStart = batchStart != null && selectedDate.isBefore(batchStart);
+          final bool isAfterBatchEnd = batchEnd != null && selectedDate.isAfter(batchEnd);
+          final bool isOutsideBatch = isBeforeBatchStart || isAfterBatchEnd;
+          final bool canCreate = !isExceeding && !isOutsideBatch;
 
           return AlertDialog(
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
@@ -1652,7 +1754,7 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
                             const SizedBox(width: 8),
                             Expanded(
                               child: Text(
-                                'Daily limit reached ($dailyCount of $dailyCount ${dailyCount == 1 ? "session" : "sessions"} already created for this date). To create more sessions per day, increase the limit in "Configure Attendance".',
+                                'Daily limit reached ($dailyCount of $dailyCount ${dailyCount == 1 ? "session" : "sessions"} already created for this date). To create more sessions per day, increase the limit in "Configure Session".',
                                 style: TextStyle(fontSize: 12, color: Colors.red.shade900, fontWeight: FontWeight.bold),
                               ),
                             ),
@@ -1661,8 +1763,35 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
                       ),
                     ],
 
-                    // 1-Click All Sessions Generator (when date has 0 sessions and dailyCount > 1)
-                    if (existingOnDate.isEmpty && dailyCount > 1) ...[
+                    if (isOutsideBatch) ...[
+                      const SizedBox(height: 8),
+                      Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: Colors.red.shade50,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: Colors.red.shade300),
+                        ),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Icon(Icons.warning_amber_rounded, size: 18, color: Colors.red.shade900),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                isBeforeBatchStart
+                                    ? 'Cannot schedule session on ${_formatDate(selectedDate)}. This date is before the batch start date (${_formatDate(batchStart)}). Please choose a date on or after ${_formatDate(batchStart)} or move back the batch start date in "Edit Term".'
+                                    : 'Cannot schedule session on ${_formatDate(selectedDate)}. This date is after the batch end date (${_formatDate(batchEnd)}). Please choose a date on or before ${_formatDate(batchEnd)} or extend the batch end date in "Edit Term".',
+                                style: TextStyle(fontSize: 12, color: Colors.red.shade900, fontWeight: FontWeight.bold, height: 1.3),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+
+                    // 1-Click All Sessions Generator (when date has 0 sessions, dailyCount > 1, and within batch term)
+                    if (existingOnDate.isEmpty && dailyCount > 1 && !isOutsideBatch) ...[
                       const SizedBox(height: 10),
                       Container(
                         padding: const EdgeInsets.all(10),
@@ -1791,15 +1920,20 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
                         Expanded(
                           child: OutlinedButton.icon(
                             onPressed: () async {
+                              final pickerFirst = batchStart ?? DateTime(2020);
+                              final pickerLast = (batchEnd != null && batchEnd.isAfter(pickerFirst)) ? batchEnd : DateTime(2045);
+                              final initial = selectedDate.isBefore(pickerFirst)
+                                  ? pickerFirst
+                                  : (selectedDate.isAfter(pickerLast) ? pickerLast : selectedDate);
                               final picked = await showDatePicker(
                                 context: ctx,
-                                initialDate: selectedDate,
-                                firstDate: DateTime(2020),
-                                lastDate: DateTime(2035),
+                                initialDate: initial,
+                                firstDate: pickerFirst,
+                                lastDate: pickerLast,
                               );
                               if (picked != null) {
                                 setDialogState(() {
-                                  selectedDate = picked;
+                                  selectedDate = DateTime(picked.year, picked.month, picked.day);
                                   final newSlot = getNextSlot(selectedDate);
                                   if (!isCustomTitle) {
                                     autoTitle = getDefaultTitleForSlot(newSlot, selectedDate);
@@ -1871,10 +2005,10 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
               TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
               ElevatedButton(
                 style: ElevatedButton.styleFrom(
-                  backgroundColor: isExceeding ? Colors.grey.shade400 : const Color(0xFF1E40AF),
+                  backgroundColor: !canCreate ? Colors.grey.shade400 : const Color(0xFF1E40AF),
                   foregroundColor: Colors.white,
                 ),
-                onPressed: isExceeding
+                onPressed: !canCreate
                     ? null
                     : () async {
                   final title = titleController.text.trim().isEmpty ? 'Untitled' : titleController.text.trim();
@@ -2062,7 +2196,7 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
       // Upsert attendance records
       await supabase.from('attendance_records').upsert(
             rows,
-            onConflict: 'student_id, session_date, batch_id',
+            onConflict: 'student_id, session_id',
           );
 
       // Lock session
@@ -2193,6 +2327,10 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
     DateTime? minAllowedEndDate;
     String? maxStudentName;
 
+    // Compute maximum allowed start date based on earliest existing sessions and student fee plans
+    DateTime? maxAllowedStartDate;
+    String? earliestItemDesc;
+
     for (final f in _feeRecords) {
       final eStr = f['end_date']?.toString();
       if (eStr != null) {
@@ -2210,6 +2348,22 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
           }
         }
       }
+      final sStr = f['start_date']?.toString();
+      if (sStr != null) {
+        final sDt = DateTime.tryParse(sStr);
+        if (sDt != null) {
+          final midnight = DateTime(sDt.year, sDt.month, sDt.day);
+          if (maxAllowedStartDate == null || midnight.isBefore(maxAllowedStartDate)) {
+            maxAllowedStartDate = midnight;
+            final sId = f['student_id']?.toString();
+            final s = _students.firstWhere(
+              (stu) => stu['id']?.toString() == sId,
+              orElse: () => <String, dynamic>{},
+            );
+            earliestItemDesc = 'Student enrollment (${s['full_name'] ?? s['name'] ?? 'Student'})';
+          }
+        }
+      }
     }
 
     for (final sess in _sessions) {
@@ -2222,6 +2376,11 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
             minAllowedEndDate = midnight;
             maxStudentName = 'Scheduled class session';
           }
+          if (maxAllowedStartDate == null || midnight.isBefore(maxAllowedStartDate)) {
+            maxAllowedStartDate = midnight;
+            final sTitle = sess['title']?.toString();
+            earliestItemDesc = 'Class session "${(sTitle != null && sTitle.isNotEmpty) ? sTitle : "Class"}"';
+          }
         }
       }
     }
@@ -2231,6 +2390,7 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) {
           final isBlocked = minAllowedEndDate != null && endDate.isBefore(minAllowedEndDate);
+          final isStartBlocked = maxAllowedStartDate != null && startDate.isAfter(maxAllowedStartDate);
 
           return AlertDialog(
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
@@ -2256,26 +2416,41 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
                       child: OutlinedButton.icon(
                         style: OutlinedButton.styleFrom(
                           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-                          side: BorderSide(color: Colors.grey.shade400),
+                          side: BorderSide(
+                            color: isStartBlocked ? Colors.red.shade400 : Colors.grey.shade400,
+                            width: isStartBlocked ? 1.5 : 1.0,
+                          ),
                           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                         ),
-                        icon: const Icon(Icons.calendar_today_rounded, size: 16, color: Color(0xFF1E40AF)),
+                        icon: Icon(
+                          Icons.calendar_today_rounded,
+                          size: 16,
+                          color: isStartBlocked ? Colors.red : const Color(0xFF1E40AF),
+                        ),
                         label: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             const Text('Start Date', style: TextStyle(fontSize: 10, color: Colors.grey)),
                             Text(
                               _formatDate(startDate),
-                              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.black87),
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.bold,
+                                color: isStartBlocked ? Colors.red.shade900 : Colors.black87,
+                              ),
                             ),
                           ],
                         ),
                         onPressed: () async {
+                          final pickerLastDate = (maxAllowedStartDate != null && maxAllowedStartDate.isBefore(endDate))
+                              ? maxAllowedStartDate
+                              : endDate;
+                          final initial = startDate.isAfter(pickerLastDate) ? pickerLastDate : startDate;
                           final picked = await showDatePicker(
                             context: ctx,
-                            initialDate: startDate,
+                            initialDate: initial,
                             firstDate: DateTime(2020),
-                            lastDate: DateTime(2040),
+                            lastDate: pickerLastDate,
                           );
                           if (picked != null) {
                             setDialogState(() {
@@ -2338,6 +2513,52 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
                     ),
                   ],
                 ),
+                if (isStartBlocked) ...[
+                  const SizedBox(height: 10),
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: Colors.red.shade50,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: Colors.red.shade200),
+                    ),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Icon(Icons.warning_amber_rounded, size: 18, color: Colors.red),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'Cannot move batch start date forward to ${_formatDate(startDate)}. $earliestItemDesc already exists on ${_formatDate(maxAllowedStartDate)}. The batch start date must be on or before ${_formatDate(maxAllowedStartDate)} (or delete that item first).',
+                            style: const TextStyle(fontSize: 11, color: Colors.red, fontWeight: FontWeight.w600, height: 1.35),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ] else if (maxAllowedStartDate != null) ...[
+                  const SizedBox(height: 10),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFF1F5F9),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: Colors.blueGrey.shade200),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.shield_outlined, size: 15, color: Color(0xFF1E40AF)),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            'Maximum allowed start date: ${_formatDate(maxAllowedStartDate)} ($earliestItemDesc scheduled on this date)',
+                            style: const TextStyle(fontSize: 11, color: Color(0xFF1E293B), fontWeight: FontWeight.w500),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
                 if (isBlocked) ...[
                   const SizedBox(height: 10),
                   Container(
@@ -2411,10 +2632,10 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
               TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
               ElevatedButton(
                 style: ElevatedButton.styleFrom(
-                  backgroundColor: isBlocked ? Colors.grey : const Color(0xFF1E40AF),
+                  backgroundColor: (isBlocked || isStartBlocked) ? Colors.grey : const Color(0xFF1E40AF),
                   foregroundColor: Colors.white,
                 ),
-                onPressed: isBlocked
+                onPressed: (isBlocked || isStartBlocked)
                     ? null
                     : () async {
                         final startStr = '${startDate.year.toString().padLeft(4, '0')}-${startDate.month.toString().padLeft(2, '0')}-${startDate.day.toString().padLeft(2, '0')}';
@@ -2703,31 +2924,136 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
   // 📊 ATTENDANCE PERCENTAGE & ANALYTICS
   // ==========================================
 
-  Map<String, dynamic> _getStudentAttendanceStats(String studentId) {
-    final totalSessions = _sessions.length;
-    if (totalSessions == 0) {
+  String _extractSubjectName(Map<String, dynamic> session) {
+    String raw = (session['slot_name'] ?? session['title'] ?? '').toString().trim();
+    if (raw.isEmpty) raw = (session['title'] ?? '').toString().trim();
+    if (raw.isEmpty) return 'General';
+    // Remove duration like (60m), (45 min), etc.
+    raw = raw.replaceAll(RegExp(r'\(\s*\d+\s*(?:m|min|minutes)?\s*\)', caseSensitive: false), '').trim();
+    // Remove #(subject_auto), (subject_auto), #(auto)
+    raw = raw.replaceAll(RegExp(r'#?\s*\(?\s*subject_auto\s*\)?', caseSensitive: false), '').trim();
+    // Remove #1, #2, # 10, #number
+    raw = raw.replaceAll(RegExp(r'#\s*\d+'), '').trim();
+    // Remove trailing dashes, colons, parentheses
+    raw = raw.replaceAll(RegExp(r'[-:\(\)]+$'), '').trim();
+    return raw.isEmpty ? 'General' : raw;
+  }
+
+  List<String> get _allBatchSubjects {
+    final set = <String>{};
+    for (final s in _sessions) {
+      final name = _extractSubjectName(s);
+      if (name.isNotEmpty) set.add(name);
+    }
+    final list = set.toList()..sort();
+    return list;
+  }
+
+  List<Map<String, dynamic>> get _chronologicalSessions {
+    final list = List<Map<String, dynamic>>.from(_sessions);
+    list.sort((a, b) {
+      final dateA = a['session_date']?.toString() ?? '';
+      final dateB = b['session_date']?.toString() ?? '';
+      final cmp = dateA.compareTo(dateB);
+      if (cmp != 0) return cmp;
+      final slotA = (a['slot_index'] as num?) ?? 1;
+      final slotB = (b['slot_index'] as num?) ?? 1;
+      final slotCmp = slotA.compareTo(slotB);
+      if (slotCmp != 0) return slotCmp;
+      final createdA = a['created_at']?.toString() ?? '';
+      final createdB = b['created_at']?.toString() ?? '';
+      return createdA.compareTo(createdB);
+    });
+    return list;
+  }
+
+  Map<String, dynamic> _getStudentAttendanceStats(
+    String studentId, {
+    Map<String, dynamic>? session,
+    String? scope, // 'subject_till_date', 'overall_till_date', 'all_term'
+    List<Map<String, dynamic>>? customSessions,
+  }) {
+    List<Map<String, dynamic>> targetSessions;
+    String badgeScopeLabel = '';
+
+    if (customSessions != null) {
+      targetSessions = customSessions;
+    } else {
+      final effectiveScope = scope ?? _sessionStatsScope;
+      final chronSessions = _chronologicalSessions;
+      final currentSession = session ?? _selectedSession;
+
+      if (currentSession != null && (effectiveScope == 'subject_till_date' || effectiveScope == 'overall_till_date')) {
+        final currentIdx = chronSessions.indexWhere((s) => s['id'] == currentSession['id']);
+        final cutoffSessions = currentIdx != -1 ? chronSessions.sublist(0, currentIdx + 1) : chronSessions;
+
+        if (effectiveScope == 'subject_till_date') {
+          final subj = _extractSubjectName(currentSession);
+          targetSessions = cutoffSessions.where((s) => _extractSubjectName(s).toLowerCase() == subj.toLowerCase()).toList();
+          badgeScopeLabel = subj;
+        } else {
+          targetSessions = cutoffSessions;
+          badgeScopeLabel = 'Till Date';
+        }
+      } else {
+        targetSessions = chronSessions;
+        badgeScopeLabel = 'Batch Total';
+      }
+    }
+
+    final totalTarget = targetSessions.length;
+    if (totalTarget == 0) {
       return {
         'total': 0,
         'attended': 0,
         'percent': 100.0,
         'isNew': true,
-        'label': 'New (0 Classes Held)',
+        'label': 'New (0 Held)',
+        'scopeLabel': badgeScopeLabel,
       };
     }
 
-    final attended = _studentAttendedCountMap[studentId] ?? 0;
-    final pct = (attended / totalSessions) * 100.0;
+    int attended = 0;
+    if (customSessions == null && (scope ?? _sessionStatsScope) == 'all_term') {
+      attended = _studentAttendedCountMap[studentId] ?? 0;
+    } else {
+      final targetSessionIds = targetSessions.map((s) => s['id'].toString()).toSet();
+      for (final r in _allBatchAttendance) {
+        if (r['student_id']?.toString() == studentId && targetSessionIds.contains(r['session_id']?.toString())) {
+          final st = (r['status'] ?? '').toString().toLowerCase();
+          if (st == 'present' || st == 'late') {
+            attended++;
+          }
+        }
+      }
+    }
+
+    final pct = (attended / totalTarget) * 100.0;
+    final String labelText = badgeScopeLabel.isNotEmpty
+        ? '${pct.toStringAsFixed(0)}% ($attended/$totalTarget $badgeScopeLabel)'
+        : '${pct.toStringAsFixed(0)}% ($attended/$totalTarget)';
+
     return {
-      'total': totalSessions,
+      'total': totalTarget,
       'attended': attended,
       'percent': pct,
       'isNew': false,
-      'label': '${pct.toStringAsFixed(0)}% ($attended/$totalSessions)',
+      'label': labelText,
+      'scopeLabel': badgeScopeLabel,
     };
   }
 
-  Map<String, dynamic> _getBatchAttendanceStats() {
-    final totalSessions = _sessions.length;
+  Map<String, dynamic> _getBatchAttendanceStats({
+    List<Map<String, dynamic>>? customSessions,
+    String? subjectFilter,
+  }) {
+    List<Map<String, dynamic>> targetSessions = customSessions ?? _chronologicalSessions;
+
+    if (subjectFilter != null && subjectFilter != 'all') {
+      targetSessions = targetSessions.where((s) => _extractSubjectName(s).toLowerCase() == subjectFilter.toLowerCase()).toList();
+    }
+
+    final totalSessions = targetSessions.length;
     final totalStudents = _students.length;
     if (totalSessions == 0 || totalStudents == 0) {
       return {
@@ -2742,7 +3068,7 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
     double sumPct = 0;
     int eligible = 0;
     for (final s in _students) {
-      final stats = _getStudentAttendanceStats(s['id'].toString());
+      final stats = _getStudentAttendanceStats(s['id'].toString(), customSessions: targetSessions);
       final pct = (stats['percent'] as num?)?.toDouble() ?? 0.0;
       sumPct += pct;
       if (pct >= threshold) eligible++;
@@ -2754,6 +3080,95 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
       'eligibleCount': eligible,
       'totalSessions': totalSessions,
     };
+  }
+
+  String _getDynamicConductedLabel() {
+    switch (_explorerViewMode) {
+      case 'date':
+        final daySessions = _sessions.where((s) => s['session_date']?.toString() == _selectedDateStr).toList();
+        final dt = _selectedDateStr != null ? DateTime.tryParse(_selectedDateStr!) : null;
+        final fDate = dt != null ? '${dt.day} ${_monthsShort[dt.month - 1]}' : (_selectedDateStr ?? '');
+        return '${daySessions.length} Classes ($fDate)';
+      case 'month':
+        final y = _selectedYear ?? DateTime.now().year;
+        final m = _selectedMonth ?? DateTime.now().month;
+        final mSessions = _sessions.where((s) {
+          final dt = DateTime.tryParse(s['session_date']?.toString() ?? '');
+          return dt != null && dt.year == y && dt.month == m;
+        }).toList();
+        final effectiveSessions = _monthSubjectFilter != 'all'
+            ? mSessions.where((s) => _extractSubjectName(s).toLowerCase() == _monthSubjectFilter.toLowerCase()).toList()
+            : mSessions;
+        return '${effectiveSessions.length} Classes (${_monthsShort[m - 1]} $y)';
+      case 'year':
+        final y = _selectedYear ?? DateTime.now().year;
+        final ySessions = _sessions.where((s) {
+          final dt = DateTime.tryParse(s['session_date']?.toString() ?? '');
+          if (dt == null || dt.year != y) return false;
+          if (_yearSelectedMonth != null && dt.month != _yearSelectedMonth) return false;
+          return true;
+        }).toList();
+        final effectiveSessions = _yearSubjectFilter != 'all'
+            ? ySessions.where((s) => _extractSubjectName(s).toLowerCase() == _yearSubjectFilter.toLowerCase()).toList()
+            : ySessions;
+        return '${effectiveSessions.length} Classes ($y)';
+      case 'session':
+      default:
+        if (_selectedSession != null) {
+          final subj = _extractSubjectName(_selectedSession!);
+          final chron = _chronologicalSessions;
+          final curIdx = chron.indexWhere((s) => s['id'] == _selectedSession!['id']);
+          final cutoff = curIdx != -1 ? chron.sublist(0, curIdx + 1) : chron;
+          if (_sessionStatsScope == 'subject_till_date') {
+            final subjCutoff = cutoff.where((s) => _extractSubjectName(s).toLowerCase() == subj.toLowerCase()).toList();
+            final allSubj = chron.where((s) => _extractSubjectName(s).toLowerCase() == subj.toLowerCase()).toList();
+            return '$subj Class #${subjCutoff.length} of ${allSubj.length}';
+          } else if (_sessionStatsScope == 'overall_till_date') {
+            return '${cutoff.length} of ${_sessions.length} Classes (Till Date)';
+          }
+        }
+        return '${_sessions.length} Classes (Term Total)';
+    }
+  }
+
+  Map<String, dynamic> _getActiveContextBatchStats() {
+    switch (_explorerViewMode) {
+      case 'date':
+        final daySessions = _sessions.where((s) => s['session_date']?.toString() == _selectedDateStr).toList();
+        return _getBatchAttendanceStats(customSessions: daySessions);
+      case 'month':
+        final y = _selectedYear ?? DateTime.now().year;
+        final m = _selectedMonth ?? DateTime.now().month;
+        final mSessions = _sessions.where((s) {
+          final dt = DateTime.tryParse(s['session_date']?.toString() ?? '');
+          return dt != null && dt.year == y && dt.month == m;
+        }).toList();
+        return _getBatchAttendanceStats(customSessions: mSessions, subjectFilter: _monthSubjectFilter);
+      case 'year':
+        final y = _selectedYear ?? DateTime.now().year;
+        final ySessions = _sessions.where((s) {
+          final dt = DateTime.tryParse(s['session_date']?.toString() ?? '');
+          if (dt == null || dt.year != y) return false;
+          if (_yearSelectedMonth != null && dt.month != _yearSelectedMonth) return false;
+          return true;
+        }).toList();
+        return _getBatchAttendanceStats(customSessions: ySessions, subjectFilter: _yearSubjectFilter);
+      case 'session':
+      default:
+        if (_selectedSession != null) {
+          final chron = _chronologicalSessions;
+          final curIdx = chron.indexWhere((s) => s['id'] == _selectedSession!['id']);
+          final cutoff = curIdx != -1 ? chron.sublist(0, curIdx + 1) : chron;
+          if (_sessionStatsScope == 'subject_till_date') {
+            final subj = _extractSubjectName(_selectedSession!);
+            final subjCutoff = cutoff.where((s) => _extractSubjectName(s).toLowerCase() == subj.toLowerCase()).toList();
+            return _getBatchAttendanceStats(customSessions: subjCutoff);
+          } else if (_sessionStatsScope == 'overall_till_date') {
+            return _getBatchAttendanceStats(customSessions: cutoff);
+          }
+        }
+        return _getBatchAttendanceStats();
+    }
   }
 
   Widget _buildAttendanceBadge(Map<String, dynamic> stats) {
@@ -2789,7 +3204,7 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
       badgeIcon = Icons.warning_amber_rounded;
     }
 
-    final String text = isNew ? 'Attendance: Fresh' : '${pct.toStringAsFixed(0)}% ($attended/$total)';
+    final String text = stats['label']?.toString() ?? (isNew ? 'Attendance: Fresh' : '${pct.toStringAsFixed(0)}% ($attended/$total)');
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
@@ -2884,7 +3299,8 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
     final double termProgressRatio = (elapsedDays / safeTotalDays).clamp(0.0, 1.0);
     final String termProgressPct = (termProgressRatio * 100).toStringAsFixed(1);
 
-    final batchStats = _getBatchAttendanceStats();
+    final batchStats = _getActiveContextBatchStats();
+    final String conductedText = _getDynamicConductedLabel();
     final double batchAvgPct = (batchStats['avgPercent'] as num?)?.toDouble() ?? 100.0;
 
     return Container(
@@ -3038,7 +3454,7 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
                 _buildTermMetricPill(
                   icon: Icons.class_outlined,
                   label: 'Conducted',
-                  value: '${_sessions.length} Classes',
+                  value: conductedText,
                   color: const Color(0xFF1E40AF),
                 ),
                 const SizedBox(width: 8),
@@ -3219,71 +3635,107 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
                     children: (tree.keys.toList()..sort()).map((year) {
                       final yearKey = '$year';
                       final isYearExpanded = _expandedFolders[yearKey] ?? true;
+                      final isYearSelected = _explorerViewMode == 'year' && _selectedYear == year;
 
                       return Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           // Year Folder
                           InkWell(
-                            onTap: () => updateState(() => _expandedFolders[yearKey] = !isYearExpanded),
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                              child: Row(
-                                children: [
-                                  Icon(isYearExpanded ? Icons.folder_open_rounded : Icons.folder_rounded,
-                                      size: 18, color: Colors.amber.shade700),
-                                  const SizedBox(width: 8),
-                                  Text('$year', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-                                  const Spacer(),
-                                  Icon(isYearExpanded ? Icons.expand_more_rounded : Icons.chevron_right_rounded,
-                                      size: 16, color: Colors.grey),
-                                ],
-                              ),
-                            ),
-                          ),
-
-                          // Month Folders
-                          if (isYearExpanded)
-                            ...(tree[year]!.keys.toList()..sort()).map((month) {
-                              final monthKey = '$year-$month';
-                              final isMonthExpanded = _expandedFolders[monthKey] ?? true;
-                              final monthSessions = List<Map<String, dynamic>>.from(tree[year]![month]!);
-                              monthSessions.sort((a, b) {
-                                final dateA = a['session_date']?.toString() ?? '';
-                                final dateB = b['session_date']?.toString() ?? '';
-                                final cmp = dateA.compareTo(dateB);
-                                if (cmp != 0) return cmp;
-                                final createdA = a['created_at']?.toString() ?? '';
-                                final createdB = b['created_at']?.toString() ?? '';
-                                return createdA.compareTo(createdB);
-                              });
-
-                              return Padding(
-                                padding: const EdgeInsets.only(left: 16.0),
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    InkWell(
-                                      onTap: () => updateState(() => _expandedFolders[monthKey] = !isMonthExpanded),
-                                      child: Padding(
-                                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                                        child: Row(
-                                          children: [
-                                            Icon(isMonthExpanded ? Icons.folder_open_rounded : Icons.folder_rounded,
-                                                size: 16, color: Colors.blue.shade400),
-                                            const SizedBox(width: 6),
-                                            Text(_months[month - 1],
-                                                style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 12)),
-                                            const SizedBox(width: 6),
-                                            Text('(${monthSessions.length})',
-                                                style: TextStyle(fontSize: 11, color: Colors.grey.shade500)),
-                                            const Spacer(),
-                                            Icon(isMonthExpanded ? Icons.expand_more_rounded : Icons.chevron_right_rounded,
-                                                size: 14, color: Colors.grey),
-                                          ],
-                                        ),
-                                      ),
+                                onTap: () {
+                                  updateState(() => _expandedFolders[yearKey] = !isYearExpanded);
+                                  _selectYear(year);
+                                },
+                                child: Container(
+                                  margin: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                  decoration: BoxDecoration(
+                                    color: isYearSelected ? const Color(0xFFFEF3C7) : Colors.transparent,
+                                    borderRadius: BorderRadius.circular(6),
+                                    border: Border.all(
+                                      color: isYearSelected ? Colors.amber.shade700 : Colors.transparent,
                                     ),
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      Icon(isYearExpanded ? Icons.folder_open_rounded : Icons.folder_rounded,
+                                          size: 18, color: Colors.amber.shade700),
+                                      const SizedBox(width: 8),
+                                      Text('$year',
+                                          style: TextStyle(
+                                            fontWeight: FontWeight.bold,
+                                            fontSize: 13,
+                                            color: isYearSelected ? Colors.amber.shade900 : Colors.black87,
+                                          )),
+                                      const Spacer(),
+                                      Icon(isYearExpanded ? Icons.expand_more_rounded : Icons.chevron_right_rounded,
+                                          size: 16, color: Colors.grey),
+                                    ],
+                                  ),
+                                ),
+                              ),
+
+                              // Month Folders
+                              if (isYearExpanded)
+                                ...(tree[year]!.keys.toList()..sort()).map((month) {
+                                  final monthKey = '$year-$month';
+                                  final isMonthExpanded = _expandedFolders[monthKey] ?? true;
+                                  final isMonthSelected = _explorerViewMode == 'month' && _selectedYear == year && _selectedMonth == month;
+                                  final monthSessions = List<Map<String, dynamic>>.from(tree[year]![month]!);
+                                  monthSessions.sort((a, b) {
+                                    final dateA = a['session_date']?.toString() ?? '';
+                                    final dateB = b['session_date']?.toString() ?? '';
+                                    final cmp = dateA.compareTo(dateB);
+                                    if (cmp != 0) return cmp;
+                                    final createdA = a['created_at']?.toString() ?? '';
+                                    final createdB = b['created_at']?.toString() ?? '';
+                                    return createdA.compareTo(createdB);
+                                  });
+
+                                  return Padding(
+                                    padding: const EdgeInsets.only(left: 16.0),
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        InkWell(
+                                          onTap: () {
+                                            updateState(() => _expandedFolders[monthKey] = !isMonthExpanded);
+                                            _selectMonth(year, month);
+                                          },
+                                          child: Container(
+                                            margin: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                                            decoration: BoxDecoration(
+                                              color: isMonthSelected ? const Color(0xFFEFF6FF) : Colors.transparent,
+                                              borderRadius: BorderRadius.circular(6),
+                                              border: Border.all(
+                                                color: isMonthSelected ? const Color(0xFF3B82F6) : Colors.transparent,
+                                              ),
+                                            ),
+                                            child: Row(
+                                              children: [
+                                                Icon(isMonthExpanded ? Icons.folder_open_rounded : Icons.folder_rounded,
+                                                    size: 16, color: Colors.blue.shade500),
+                                                const SizedBox(width: 6),
+                                                Text(_months[month - 1],
+                                                    style: TextStyle(
+                                                      fontWeight: FontWeight.w600,
+                                                      fontSize: 12,
+                                                      color: isMonthSelected ? const Color(0xFF1E40AF) : Colors.black87,
+                                                    )),
+                                                const SizedBox(width: 6),
+                                                Text('(${monthSessions.length})',
+                                                    style: TextStyle(
+                                                      fontSize: 11,
+                                                      color: isMonthSelected ? const Color(0xFF2563EB) : Colors.grey.shade500,
+                                                    )),
+                                                const Spacer(),
+                                                Icon(isMonthExpanded ? Icons.expand_more_rounded : Icons.chevron_right_rounded,
+                                                    size: 14, color: Colors.grey),
+                                              ],
+                                            ),
+                                          ),
+                                        ),
 
                                     // Sessions inside month (Grouped by date into folders if multiple sessions per day)
                                     if (isMonthExpanded)
@@ -3313,7 +3765,7 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
                                           // Single session on this date: Render clean flat row
                                           if (daySessions.length == 1) {
                                             final session = daySessions.first;
-                                            final isSelected = _selectedSession?['id'] == session['id'];
+                                            final isSelected = _explorerViewMode == 'session' && _selectedSession?['id'] == session['id'];
                                             final title = session['title'] ?? 'Untitled';
                                             final isLocked = session['is_attendance_locked'] == true;
                                             final slotIdx = (session['slot_index'] as num?)?.toInt() ?? 1;
@@ -3385,6 +3837,7 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
 
                                           // Multiple sessions on this date: Render Expandable Date Folder
                                           final dateFolderKey = '$year-$month-$dateStr';
+                                          final isDateSelected = _explorerViewMode == 'date' && _selectedDateStr == dateStr;
                                           final hasSelected = daySessions.any((s) => s['id'] == _selectedSession?['id']);
                                           final isDateExpanded = _expandedFolders[dateFolderKey] ?? hasSelected;
 
@@ -3394,13 +3847,21 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
                                               crossAxisAlignment: CrossAxisAlignment.start,
                                               children: [
                                                 InkWell(
-                                                  onTap: () => updateState(() => _expandedFolders[dateFolderKey] = !isDateExpanded),
+                                                  onTap: () {
+                                                    updateState(() => _expandedFolders[dateFolderKey] = !isDateExpanded);
+                                                    _selectDate(dateStr);
+                                                  },
                                                   child: Container(
                                                     margin: const EdgeInsets.symmetric(horizontal: 6),
                                                     padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
                                                     decoration: BoxDecoration(
-                                                      color: hasSelected ? const Color(0xFFEFF6FF).withValues(alpha: 0.6) : Colors.transparent,
+                                                      color: isDateSelected
+                                                          ? const Color(0xFFDBEAFE)
+                                                          : (hasSelected ? const Color(0xFFEFF6FF).withValues(alpha: 0.6) : Colors.transparent),
                                                       borderRadius: BorderRadius.circular(6),
+                                                      border: Border.all(
+                                                        color: isDateSelected ? const Color(0xFF2563EB) : Colors.transparent,
+                                                      ),
                                                     ),
                                                     child: Row(
                                                       children: [
@@ -3412,13 +3873,17 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
                                                         const SizedBox(width: 6),
                                                         Text(
                                                           dateFormatted,
-                                                          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 11, color: Color(0xFF1E293B)),
+                                                          style: TextStyle(
+                                                            fontWeight: FontWeight.bold,
+                                                            fontSize: 11,
+                                                            color: isDateSelected ? const Color(0xFF1E40AF) : const Color(0xFF1E293B),
+                                                          ),
                                                         ),
                                                         const SizedBox(width: 6),
                                                         Container(
                                                           padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
                                                           decoration: BoxDecoration(
-                                                            color: const Color(0xFFDBEAFE),
+                                                            color: isDateSelected ? Colors.white : const Color(0xFFDBEAFE),
                                                             borderRadius: BorderRadius.circular(4),
                                                           ),
                                                           child: Text(
@@ -3430,7 +3895,7 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
                                                         Icon(
                                                           isDateExpanded ? Icons.expand_more_rounded : Icons.chevron_right_rounded,
                                                           size: 14,
-                                                          color: Colors.grey,
+                                                          color: isDateSelected ? const Color(0xFF1E40AF) : Colors.grey,
                                                         ),
                                                       ],
                                                     ),
@@ -3442,7 +3907,7 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
                                                     child: Column(
                                                       crossAxisAlignment: CrossAxisAlignment.start,
                                                       children: daySessions.map((session) {
-                                                        final isSelected = _selectedSession?['id'] == session['id'];
+                                                        final isSelected = _explorerViewMode == 'session' && _selectedSession?['id'] == session['id'];
                                                         final title = session['title'] ?? 'Untitled';
                                                         final slotIdx = (session['slot_index'] as num?)?.toInt() ?? 1;
                                                         final isLocked = session['is_attendance_locked'] == true;
@@ -3529,7 +3994,7 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
     );
   }
 
-  // 🎛️ TOP CARDS SELECTOR: [Take Attendance] [Add Student / Teacher] [Configure Attendance] [Config Register] [Payments]
+  // 🎛️ TOP CARDS SELECTOR: [Take Attendance] [Add Student / Teacher] [Configure Session] [Config Register] [Payments]
   Widget _buildTopCardsSelector() {
     return Container(
       color: Colors.white,
@@ -3542,7 +4007,7 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
             const SizedBox(width: 10),
             _buildNavPill(1, 'Students & Teachers', Icons.group_add_rounded),
             const SizedBox(width: 10),
-            _buildNavPill(2, 'Configure Attendance', Icons.settings_rounded),
+            _buildNavPill(2, 'Configure Session', Icons.tune_rounded),
             const SizedBox(width: 10),
             _buildNavPill(3, 'Config Register', Icons.app_registration_rounded),
             const SizedBox(width: 10),
@@ -3597,7 +4062,7 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
         return SingleChildScrollView(
           key: const PageStorageKey('tab_attendance'),
           padding: const EdgeInsets.all(20.0),
-          child: _buildAttendanceCard(),
+          child: _buildAttendanceTabBody(),
         );
       case 1:
         return SingleChildScrollView(

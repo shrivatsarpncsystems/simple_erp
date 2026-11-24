@@ -288,11 +288,33 @@ extension _BatchConfigRegistrationTabPart on _BatchControlCenterScreenState {
                 }
 
                 _registrationConfig['attendance_mode'] = currentMode;
+                final newAttendanceConfig = Map<String, dynamic>.from(_attendanceConfig);
+                newAttendanceConfig['attendance_mode'] = currentMode;
 
                 await supabase.from('batches').update({
                   'class_mode': currentMode,
+                  'attendance_config': newAttendanceConfig,
                   'registration_config': _registrationConfig,
                 }).eq('id', widget.batch['id']);
+
+                final todayStr = DateTime.now().toIso8601String().substring(0, 10);
+                for (final s in _sessions) {
+                  if (s['session_date']?.toString() == todayStr) {
+                    s['class_mode'] = currentMode;
+                    final sCfg = Map<String, dynamic>.from(s['attendance_config'] is Map ? s['attendance_config'] : {});
+                    sCfg['attendance_mode'] = currentMode;
+                    s['attendance_config'] = sCfg;
+                  }
+                }
+                await supabase.from('class_sessions').update({
+                  'class_mode': currentMode,
+                }).eq('batch_id', widget.batch['id']).eq('session_date', todayStr);
+
+                updateState(() {
+                  _attendanceConfig = newAttendanceConfig;
+                  widget.batch['class_mode'] = currentMode;
+                  widget.batch['attendance_config'] = newAttendanceConfig;
+                });
 
                 if (mounted) {
                   ScaffoldMessenger.of(context).showSnackBar(
