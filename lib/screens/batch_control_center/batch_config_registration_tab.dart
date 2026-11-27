@@ -8,7 +8,6 @@ extension _BatchConfigRegistrationTabPart on _BatchControlCenterScreenState {
   // ==========================================
   Widget _buildConfigureRegistrationCard() {
     final customAttrs = List<Map<String, dynamic>>.from(_registrationConfig['custom_attributes'] ?? []);
-    String currentMode = (_registrationConfig['attendance_mode'] ?? widget.batch['class_mode'] ?? 'physical').toString();
 
     return Card(
       elevation: 0,
@@ -19,126 +18,10 @@ extension _BatchConfigRegistrationTabPart on _BatchControlCenterScreenState {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text('Class Delivery & Registration Configuration', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+            const Text('Student Registration Configuration', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
             const SizedBox(height: 6),
-            const Text('Configure the attendance delivery mode for this batch and the student registration form:'),
+            const Text('Specify what details and form fields to collect when enrolling students into this batch:'),
             const SizedBox(height: 20),
-
-            // 1. CLASS DELIVERY MODE SECTION
-            const Text('1. Class Delivery Mode', style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
-            const SizedBox(height: 6),
-            const Text('Select how this batch is conducted:'),
-            const SizedBox(height: 12),
-            InputDecorator(
-              decoration: const InputDecoration(
-                labelText: 'Delivery Mode',
-                border: OutlineInputBorder(),
-                prefixIcon: Icon(Icons.class_outlined),
-              ),
-              child: DropdownButtonHideUnderline(
-                child: DropdownButton<String>(
-                  value: currentMode,
-                  isDense: true,
-                  isExpanded: true,
-                  items: const [
-                    DropdownMenuItem(value: 'physical', child: Text('🏢 Physical (In-Person Class Only)')),
-                    DropdownMenuItem(value: 'online', child: Text('💻 Online (Google Meet Link Only)')),
-                    DropdownMenuItem(value: 'hybrid', child: Text('🔀 Hybrid (Students can attend physically or online)')),
-                  ],
-                  onChanged: (val) {
-                    if (val != null) {
-                      updateState(() {
-                        currentMode = val;
-                        _registrationConfig['attendance_mode'] = val;
-                        widget.batch['class_mode'] = val;
-                      });
-                    }
-                  },
-                ),
-              ),
-            ),
-
-            if (currentMode == 'physical') ...[
-              const SizedBox(height: 10),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                decoration: BoxDecoration(
-                  color: Colors.green.shade50,
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: Colors.green.shade200),
-                ),
-                child: const Row(
-                  children: [
-                    Icon(Icons.check_circle_outline_rounded, color: Colors.green, size: 16),
-                    SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        'Physical Mode: 100% in-person. QR code check-in & manual attendance enabled.',
-                        style: TextStyle(fontSize: 12, color: Colors.green, fontWeight: FontWeight.w600),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-
-            if (currentMode == 'online') ...[
-              const SizedBox(height: 10),
-              Container(
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: Colors.purple.shade50,
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: Colors.purple.shade200),
-                ),
-                child: const Row(
-                  children: [
-                    Icon(Icons.videocam_rounded, color: Colors.purple, size: 18),
-                    SizedBox(width: 10),
-                    Expanded(
-                      child: Text(
-                        'Online Mode: 100% online delivery. Live meeting links (Google Meet, Zoom) and timed student join windows are configured per class session in the "Take Attendance" tab.',
-                        style: TextStyle(fontSize: 12, color: Colors.purple, fontWeight: FontWeight.w600),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-
-            if (currentMode == 'hybrid') ...[
-              const SizedBox(height: 10),
-              Container(
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: Colors.indigo.shade50,
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: Colors.indigo.shade200),
-                ),
-                child: const Row(
-                  children: [
-                    Icon(Icons.info_outline_rounded, color: Colors.indigo, size: 18),
-                    SizedBox(width: 10),
-                    Expanded(
-                      child: Text(
-                        'Hybrid Mode: Students can attend physically or online. Manage center QR check-ins and live meeting links with timed attendance windows directly in the "Take Attendance" tab.',
-                        style: TextStyle(fontSize: 12, color: Colors.indigo, fontWeight: FontWeight.w600),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-
-            const SizedBox(height: 24),
-            const Divider(),
-            const SizedBox(height: 16),
-
-            // 2. STUDENT REGISTRATION DETAILS SECTION
-            const Text('2. Student Registration Form Fields', style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
-            const SizedBox(height: 6),
-            const Text('Specify what details to collect when enrolling students into this batch:'),
-            const SizedBox(height: 14),
 
             // Email: Permanent Primary Key
             Container(
@@ -287,38 +170,17 @@ extension _BatchConfigRegistrationTabPart on _BatchControlCenterScreenState {
                   }
                 }
 
-                _registrationConfig['attendance_mode'] = currentMode;
-                final newAttendanceConfig = Map<String, dynamic>.from(_attendanceConfig);
-                newAttendanceConfig['attendance_mode'] = currentMode;
-
                 await supabase.from('batches').update({
-                  'class_mode': currentMode,
-                  'attendance_config': newAttendanceConfig,
                   'registration_config': _registrationConfig,
                 }).eq('id', widget.batch['id']);
 
-                final todayStr = DateTime.now().toIso8601String().substring(0, 10);
-                for (final s in _sessions) {
-                  if (s['session_date']?.toString() == todayStr) {
-                    s['class_mode'] = currentMode;
-                    final sCfg = Map<String, dynamic>.from(s['attendance_config'] is Map ? s['attendance_config'] : {});
-                    sCfg['attendance_mode'] = currentMode;
-                    s['attendance_config'] = sCfg;
-                  }
-                }
-                await supabase.from('class_sessions').update({
-                  'class_mode': currentMode,
-                }).eq('batch_id', widget.batch['id']).eq('session_date', todayStr);
-
                 updateState(() {
-                  _attendanceConfig = newAttendanceConfig;
-                  widget.batch['class_mode'] = currentMode;
-                  widget.batch['attendance_config'] = newAttendanceConfig;
+                  widget.batch['registration_config'] = _registrationConfig;
                 });
 
                 if (mounted) {
                   ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Registration & Delivery Mode configuration saved! ✅')),
+                    const SnackBar(content: Text('Registration configuration saved! ✅')),
                   );
                 }
               },

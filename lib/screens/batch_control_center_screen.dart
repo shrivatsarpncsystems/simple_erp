@@ -906,23 +906,45 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
       _downloadChunkHorizontalControllers.putIfAbsent(0, () => ScrollController());
 
   DateTime get _effectiveDownloadStartDate {
-    if (_downloadStartDate != null) return _downloadStartDate!;
+    final batchStart = _getBatchStartDate();
+    if (_downloadStartDate != null) {
+      if (batchStart != null && _downloadStartDate!.isBefore(batchStart)) {
+        return batchStart;
+      }
+      return _downloadStartDate!;
+    }
     if (_sessions.isNotEmpty) {
       final firstDateStr = _sessions.first['session_date']?.toString();
       final parsed = firstDateStr != null ? DateTime.tryParse(firstDateStr) : null;
-      if (parsed != null) return DateTime(parsed.year, parsed.month, parsed.day);
+      if (parsed != null) {
+        final d = DateTime(parsed.year, parsed.month, parsed.day);
+        if (batchStart != null && d.isBefore(batchStart)) return batchStart;
+        return d;
+      }
     }
+    if (batchStart != null) return batchStart;
     final now = DateTime.now();
     return DateTime(now.year, now.month, 1);
   }
 
   DateTime get _effectiveDownloadEndDate {
-    if (_downloadEndDate != null) return _downloadEndDate!;
+    final batchEnd = _getBatchEndDate();
+    if (_downloadEndDate != null) {
+      if (batchEnd != null && _downloadEndDate!.isAfter(batchEnd)) {
+        return batchEnd;
+      }
+      return _downloadEndDate!;
+    }
     if (_sessions.isNotEmpty) {
       final lastDateStr = _sessions.last['session_date']?.toString();
       final parsed = lastDateStr != null ? DateTime.tryParse(lastDateStr) : null;
-      if (parsed != null) return DateTime(parsed.year, parsed.month, parsed.day);
+      if (parsed != null) {
+        final d = DateTime(parsed.year, parsed.month, parsed.day);
+        if (batchEnd != null && d.isAfter(batchEnd)) return batchEnd;
+        return d;
+      }
     }
+    if (batchEnd != null) return batchEnd;
     return DateTime.now();
   }
 
@@ -1634,7 +1656,6 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
   // Create a new Class Session (inheriting configuration from previous session or batch defaults)
   Future<void> _createNewSession() async {
     final inheritedConfig = _getInheritedConfigForNewSession();
-    final inheritedMode = (inheritedConfig['attendance_mode'] ?? 'physical').toString();
     final inheritedAttrs = List<String>.from(inheritedConfig['displayed_attributes'] ?? ['name', 'roll_number', 'phone']);
     final dailyCount = _dailySessionsCount;
     final templates = _getEffectiveDailySessionTemplates();
@@ -1710,6 +1731,7 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
     final descController = TextEditingController();
     int duration = getDefaultDurationForSlot(nextSlot);
     bool isCustomTitle = false;
+    String sessionDeliveryMode = (widget.batch['class_mode'] ?? inheritedConfig['attendance_mode'] ?? 'physical').toString();
 
     final created = await showDialog<bool>(
       context: context,
@@ -1906,15 +1928,20 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
                                       'duration_minutes': sDur,
                                       'slot_index': i + 1,
                                       'slot_name': sName,
-                                      'class_mode': inheritedMode,
+                                      'class_mode': sessionDeliveryMode,
                                       'meeting_url': inheritedConfig['meeting_url'] ?? '',
                                       'attendance_config': {
                                         ...inheritedConfig,
+                                        'attendance_mode': sessionDeliveryMode,
                                         'slot_index': i + 1,
                                         'slot_name': sName,
                                       },
                                     });
                                   }
+                                  try {
+                                    await supabase.from('batches').update({'class_mode': sessionDeliveryMode}).eq('id', widget.batch['id']);
+                                    widget.batch['class_mode'] = sessionDeliveryMode;
+                                  } catch (_) {}
                                   if (isBeforeBatchStart) {
                                     await supabase.from('batches').update({'start_date': fDate}).eq('id', widget.batch['id']);
                                     widget.batch['start_date'] = fDate;
@@ -2020,6 +2047,23 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
                         ),
                       ],
                     ),
+                    const SizedBox(height: 14),
+                    DropdownButtonFormField<String>(
+                      initialValue: ['physical', 'hybrid', 'online'].contains(sessionDeliveryMode) ? sessionDeliveryMode : 'physical',
+                      decoration: const InputDecoration(
+                        labelText: 'Session Delivery Mode',
+                        border: OutlineInputBorder(),
+                        prefixIcon: Icon(Icons.class_outlined),
+                      ),
+                      items: const [
+                        DropdownMenuItem(value: 'physical', child: Text('🏢 Physical (In-Person Class)')),
+                        DropdownMenuItem(value: 'hybrid', child: Text('🔀 Hybrid (In-Person & Online)')),
+                        DropdownMenuItem(value: 'online', child: Text('💻 Online (Meeting Link)')),
+                      ],
+                      onChanged: (val) {
+                        if (val != null) setDialogState(() => sessionDeliveryMode = val);
+                      },
+                    ),
                     const SizedBox(height: 16),
 
                     // Informational preview of inherited session format
@@ -2045,7 +2089,7 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
                           ),
                           const SizedBox(height: 4),
                           Text(
-                            'Mode: ${inheritedMode.toUpperCase()} • Displaying: ${inheritedAttrs.map((a) => _getAttributeDisplayName(a)).join(', ')}',
+                            'Mode: ${sessionDeliveryMode.toUpperCase()} • Displaying: ${inheritedAttrs.map((a) => _getAttributeDisplayName(a)).join(', ')}',
                             style: TextStyle(fontSize: 11, color: Colors.blue.shade900),
                           ),
                           const SizedBox(height: 2),
@@ -2087,14 +2131,20 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
                       'duration_minutes': duration,
                       'slot_index': thisSlot,
                       'slot_name': slotName,
-                      'class_mode': inheritedMode,
+                      'class_mode': sessionDeliveryMode,
                       'meeting_url': inheritedConfig['meeting_url'] ?? '',
                       'attendance_config': {
                         ...inheritedConfig,
+                        'attendance_mode': sessionDeliveryMode,
                         'slot_index': thisSlot,
                         'slot_name': slotName,
                       },
                     }).select().single();
+
+                    try {
+                      await supabase.from('batches').update({'class_mode': sessionDeliveryMode}).eq('id', widget.batch['id']);
+                      widget.batch['class_mode'] = sessionDeliveryMode;
+                    } catch (_) {}
 
                     if (isBeforeBatchStart) {
                       await supabase.from('batches').update({'start_date': formattedDate}).eq('id', widget.batch['id']);

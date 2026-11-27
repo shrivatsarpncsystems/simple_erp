@@ -3311,8 +3311,17 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
     BuildContext context,
     void Function(void Function()) updateParentState,
   ) {
+    final batchStart = _getBatchStartDate();
+    final batchEnd = _getBatchEndDate();
+
     DateTime? tempStart = _downloadStartDate ?? _effectiveDownloadStartDate;
     DateTime? tempEnd = _downloadEndDate ?? _effectiveDownloadEndDate;
+    if (batchStart != null && tempStart.isBefore(batchStart)) {
+      tempStart = batchStart;
+    }
+    if (batchEnd != null && tempEnd.isAfter(batchEnd)) {
+      tempEnd = batchEnd;
+    }
     if (tempStart.isAfter(tempEnd)) {
       final swap = tempStart;
       tempStart = tempEnd;
@@ -3327,6 +3336,9 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
     // Active picker target: 'start', 'end', or 'toggle_days'
     String activeTarget = 'start';
     DateTime displayedMonth = DateTime(tempStart.year, tempStart.month, 1);
+    if (batchStart != null && displayedMonth.isBefore(DateTime(batchStart.year, batchStart.month, 1))) {
+      displayedMonth = DateTime(batchStart.year, batchStart.month, 1);
+    }
 
     // Index all sessions by date 'YYYY-MM-DD'
     final Map<String, List<Map<String, dynamic>>> sessionsByDateKey = {};
@@ -3344,9 +3356,11 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
       barrierDismissible: true,
       builder: (dlgCtx) => StatefulBuilder(
         builder: (ctx, setDlgState) {
-          final bool hasRange = tempStart != null && tempEnd != null;
-          final startDay = hasRange ? DateTime(tempStart!.year, tempStart!.month, tempStart!.day) : null;
-          final endDay = hasRange ? DateTime(tempEnd!.year, tempEnd!.month, tempEnd!.day) : null;
+          final curStart = tempStart;
+          final curEnd = tempEnd;
+          final startDay = curStart != null ? DateTime(curStart.year, curStart.month, curStart.day) : null;
+          final endDay = curEnd != null ? DateTime(curEnd.year, curEnd.month, curEnd.day) : null;
+          final bool hasRange = startDay != null && endDay != null;
 
           // Compute included & excluded sessions in current temp range
           int totalSessionsInRange = 0;
@@ -3360,7 +3374,7 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
               final parsed = DateTime.tryParse(sDateStr);
               if (parsed == null) continue;
               final sDay = DateTime(parsed.year, parsed.month, parsed.day);
-              if (sDay.isBefore(startDay!) || sDay.isAfter(endDay!)) continue;
+              if (sDay.isBefore(startDay) || sDay.isAfter(endDay)) continue;
 
               totalSessionsInRange++;
               final key = '${sDay.year}-${sDay.month.toString().padLeft(2, '0')}-${sDay.day.toString().padLeft(2, '0')}';
@@ -3377,6 +3391,13 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
           final daysInMonth = DateTime(displayedMonth.year, displayedMonth.month + 1, 0).day;
           final firstWeekday = DateTime(displayedMonth.year, displayedMonth.month, 1).weekday % 7; // 0=Sun, 1=Mon...
           final numRows = ((firstWeekday + daysInMonth) / 7).ceil();
+
+          final bool canGoPrevMonth = batchStart == null ||
+              DateTime(displayedMonth.year, displayedMonth.month, 1)
+                  .isAfter(DateTime(batchStart.year, batchStart.month, 1));
+          final bool canGoNextMonth = batchEnd == null ||
+              DateTime(displayedMonth.year, displayedMonth.month, 1)
+                  .isBefore(DateTime(batchEnd.year, batchEnd.month, 1));
 
           return Dialog(
             backgroundColor: Colors.white,
@@ -3599,11 +3620,13 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
                         children: [
                           IconButton(
                             icon: const Icon(Icons.chevron_left_rounded, size: 24),
-                            onPressed: () {
-                              setDlgState(() {
-                                displayedMonth = DateTime(displayedMonth.year, displayedMonth.month - 1, 1);
-                              });
-                            },
+                            onPressed: canGoPrevMonth
+                                ? () {
+                                    setDlgState(() {
+                                      displayedMonth = DateTime(displayedMonth.year, displayedMonth.month - 1, 1);
+                                    });
+                                  }
+                                : null,
                           ),
                           Row(
                             children: [
@@ -3616,7 +3639,13 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
                                 onTap: () {
                                   setDlgState(() {
                                     final now = DateTime.now();
-                                    displayedMonth = DateTime(now.year, now.month, 1);
+                                    DateTime targetMonth = DateTime(now.year, now.month, 1);
+                                    if (batchStart != null && targetMonth.isBefore(DateTime(batchStart.year, batchStart.month, 1))) {
+                                      targetMonth = DateTime(batchStart.year, batchStart.month, 1);
+                                    } else if (batchEnd != null && targetMonth.isAfter(DateTime(batchEnd.year, batchEnd.month, 1))) {
+                                      targetMonth = DateTime(batchEnd.year, batchEnd.month, 1);
+                                    }
+                                    displayedMonth = targetMonth;
                                   });
                                 },
                                 borderRadius: BorderRadius.circular(4),
@@ -3634,11 +3663,13 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
                           ),
                           IconButton(
                             icon: const Icon(Icons.chevron_right_rounded, size: 24),
-                            onPressed: () {
-                              setDlgState(() {
-                                displayedMonth = DateTime(displayedMonth.year, displayedMonth.month + 1, 1);
-                              });
-                            },
+                            onPressed: canGoNextMonth
+                                ? () {
+                                    setDlgState(() {
+                                      displayedMonth = DateTime(displayedMonth.year, displayedMonth.month + 1, 1);
+                                    });
+                                  }
+                                : null,
                           ),
                         ],
                       ),
@@ -3673,21 +3704,25 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
                                 }
 
                                 final currentDay = DateTime(displayedMonth.year, displayedMonth.month, dayNum);
+                                final bool isBeforeBatch = batchStart != null && currentDay.isBefore(batchStart);
+                                final bool isAfterBatch = batchEnd != null && currentDay.isAfter(batchEnd);
+                                final bool isDayDisabled = isBeforeBatch || isAfterBatch;
+
                                 final dateKey = '${currentDay.year}-${currentDay.month.toString().padLeft(2, '0')}-${currentDay.day.toString().padLeft(2, '0')}';
                                 final daySessions = sessionsByDateKey[dateKey] ?? [];
                                 final bool hasSessions = daySessions.isNotEmpty;
 
-                                final bool isStart = tempStart != null &&
+                                final bool isStart = !isDayDisabled && tempStart != null &&
                                     currentDay.year == tempStart!.year &&
                                     currentDay.month == tempStart!.month &&
                                     currentDay.day == tempStart!.day;
-                                final bool isEnd = tempEnd != null &&
+                                final bool isEnd = !isDayDisabled && tempEnd != null &&
                                     currentDay.year == tempEnd!.year &&
                                     currentDay.month == tempEnd!.month &&
                                     currentDay.day == tempEnd!.day;
-                                final bool inRange = hasRange &&
-                                    !currentDay.isBefore(startDay!) &&
-                                    !currentDay.isAfter(endDay!);
+                                final bool inRange = !isDayDisabled && hasRange &&
+                                    !currentDay.isBefore(startDay) &&
+                                    !currentDay.isAfter(endDay);
 
                                 final bool isExcluded = inRange &&
                                     (tempExcludedDates.contains(dateKey) ||
@@ -3720,67 +3755,69 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
                                     decoration: stripDecor,
                                     child: InkWell(
                                       borderRadius: BorderRadius.circular(22),
-                                      onTap: () {
-                                        setDlgState(() {
-                                          if (tempStart == null) {
-                                            tempStart = currentDay;
-                                            activeTarget = 'end';
-                                            return;
-                                          }
-                                          if (tempEnd == null) {
-                                            if (currentDay.isBefore(tempStart!)) {
-                                              tempStart = currentDay;
-                                              activeTarget = 'end';
-                                            } else {
-                                              tempEnd = currentDay;
-                                              activeTarget = 'toggle_days';
-                                            }
-                                            return;
-                                          }
-                                          if (activeTarget == 'start') {
-                                            if (currentDay.isAfter(tempEnd!)) {
-                                              tempStart = currentDay;
-                                              tempEnd = currentDay;
-                                              activeTarget = 'end';
-                                            } else {
-                                              tempStart = currentDay;
-                                              activeTarget = 'end';
-                                            }
-                                          } else if (activeTarget == 'end') {
-                                            if (currentDay.isBefore(tempStart!)) {
-                                              tempStart = currentDay;
-                                              activeTarget = 'end';
-                                            } else {
-                                              tempEnd = currentDay;
-                                              activeTarget = 'toggle_days';
-                                            }
-                                          } else {
-                                            // 'toggle_days' mode or tapping in-range date
-                                            if (inRange) {
-                                              if (isExcluded) {
-                                                tempExcludedDates.remove(dateKey);
-                                                for (final s in daySessions) {
-                                                  final sId = s['id']?.toString() ?? '';
-                                                  tempExcludedSessionIds.remove(sId);
+                                      onTap: isDayDisabled
+                                          ? null
+                                          : () {
+                                              setDlgState(() {
+                                                if (tempStart == null) {
+                                                  tempStart = currentDay;
+                                                  activeTarget = 'end';
+                                                  return;
                                                 }
-                                              } else {
-                                                tempExcludedDates.add(dateKey);
-                                                for (final s in daySessions) {
-                                                  final sId = s['id']?.toString() ?? '';
-                                                  tempExcludedSessionIds.add(sId);
+                                                if (tempEnd == null) {
+                                                  if (currentDay.isBefore(tempStart!)) {
+                                                    tempStart = currentDay;
+                                                    activeTarget = 'end';
+                                                  } else {
+                                                    tempEnd = currentDay;
+                                                    activeTarget = 'toggle_days';
+                                                  }
+                                                  return;
                                                 }
-                                              }
-                                            } else {
-                                              // Outside range clicked
-                                              if (currentDay.isBefore(tempStart!)) {
-                                                tempStart = currentDay;
-                                              } else if (currentDay.isAfter(tempEnd!)) {
-                                                tempEnd = currentDay;
-                                              }
-                                            }
-                                          }
-                                        });
-                                      },
+                                                if (activeTarget == 'start') {
+                                                  if (currentDay.isAfter(tempEnd!)) {
+                                                    tempStart = currentDay;
+                                                    tempEnd = currentDay;
+                                                    activeTarget = 'end';
+                                                  } else {
+                                                    tempStart = currentDay;
+                                                    activeTarget = 'end';
+                                                  }
+                                                } else if (activeTarget == 'end') {
+                                                  if (currentDay.isBefore(tempStart!)) {
+                                                    tempStart = currentDay;
+                                                    activeTarget = 'end';
+                                                  } else {
+                                                    tempEnd = currentDay;
+                                                    activeTarget = 'toggle_days';
+                                                  }
+                                                } else {
+                                                  // 'toggle_days' mode or tapping in-range date
+                                                  if (inRange) {
+                                                    if (isExcluded) {
+                                                      tempExcludedDates.remove(dateKey);
+                                                      for (final s in daySessions) {
+                                                        final sId = s['id']?.toString() ?? '';
+                                                        tempExcludedSessionIds.remove(sId);
+                                                      }
+                                                    } else {
+                                                      tempExcludedDates.add(dateKey);
+                                                      for (final s in daySessions) {
+                                                        final sId = s['id']?.toString() ?? '';
+                                                        tempExcludedSessionIds.add(sId);
+                                                      }
+                                                    }
+                                                  } else {
+                                                    // Outside range clicked
+                                                    if (currentDay.isBefore(tempStart!)) {
+                                                      tempStart = currentDay;
+                                                    } else if (currentDay.isAfter(tempEnd!)) {
+                                                      tempEnd = currentDay;
+                                                    }
+                                                  }
+                                                }
+                                              });
+                                            },
                                       child: Center(
                                         child: (isStart || isEnd)
                                             ? Container(
@@ -3821,11 +3858,13 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
                                                     style: TextStyle(
                                                       fontSize: 12,
                                                       fontWeight: inRange ? FontWeight.bold : FontWeight.normal,
-                                                      color: isExcluded
-                                                          ? Colors.red.shade900
-                                                          : (inRange
-                                                              ? const Color(0xFF1E3A8A)
-                                                              : Colors.blueGrey.shade800),
+                                                      color: isDayDisabled
+                                                          ? Colors.grey.shade300
+                                                          : (isExcluded
+                                                              ? Colors.red.shade900
+                                                              : (inRange
+                                                                  ? const Color(0xFF1E3A8A)
+                                                                  : Colors.blueGrey.shade800)),
                                                       decoration: isExcluded ? TextDecoration.lineThrough : null,
                                                       decorationColor: Colors.red.shade900,
                                                       decorationThickness: 2,
@@ -3892,8 +3931,8 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
                                 tempExcludedDates.clear();
                                 tempExcludedSessionIds.clear();
                                 // Exclude any day in range that has 0 sessions
-                                var curr = startDay!;
-                                while (!curr.isAfter(endDay!)) {
+                                var curr = startDay;
+                                while (!curr.isAfter(endDay)) {
                                   final k = '${curr.year}-${curr.month.toString().padLeft(2, '0')}-${curr.day.toString().padLeft(2, '0')}';
                                   if (!sessionsByDateKey.containsKey(k) || sessionsByDateKey[k]!.isEmpty) {
                                     tempExcludedDates.add(k);
@@ -3904,8 +3943,8 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
                             }),
                             _buildPresetChip('Exclude Weekends', () {
                               setDlgState(() {
-                                var curr = startDay!;
-                                while (!curr.isAfter(endDay!)) {
+                                var curr = startDay;
+                                while (!curr.isAfter(endDay)) {
                                   if (curr.weekday == DateTime.saturday || curr.weekday == DateTime.sunday) {
                                     final k = '${curr.year}-${curr.month.toString().padLeft(2, '0')}-${curr.day.toString().padLeft(2, '0')}';
                                     tempExcludedDates.add(k);
@@ -3930,8 +3969,8 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
                           TextButton(
                             onPressed: () {
                               setDlgState(() {
-                                tempStart = null;
-                                tempEnd = null;
+                                tempStart = batchStart ?? DateTime.now();
+                                tempEnd = batchEnd ?? tempStart;
                                 tempExcludedDates.clear();
                                 tempExcludedSessionIds.clear();
                                 activeTarget = 'start';
@@ -3985,6 +4024,8 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
                                 Navigator.pop(ctx);
                                 return;
                               }
+                              if (batchStart != null && tempStart!.isBefore(batchStart)) tempStart = batchStart;
+                              if (batchEnd != null && tempEnd!.isAfter(batchEnd)) tempEnd = batchEnd;
                               updateParentState(() {
                                 _downloadStartDate = tempStart;
                                 _downloadEndDate = tempEnd;

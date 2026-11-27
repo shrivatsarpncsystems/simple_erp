@@ -988,6 +988,12 @@ extension _BatchAttendanceTabPart on _BatchControlCenterScreenState {
                   'class_mode': selectedMode,
                   'attendance_config': updatedCfg,
                 }).eq('id', session['id']);
+                try {
+                  await supabase.from('batches').update({
+                    'class_mode': selectedMode,
+                  }).eq('id', widget.batch['id']);
+                  widget.batch['class_mode'] = selectedMode;
+                } catch (_) {}
                 _fetchBatchData();
               },
               child: const Text('Save'),

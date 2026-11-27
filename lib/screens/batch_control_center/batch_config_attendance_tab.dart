@@ -451,17 +451,12 @@ extension _BatchConfigAttendanceTabPart on _BatchControlCenterScreenState {
           if (startDt.isBefore(effectiveFirst)) startDt = effectiveFirst;
           if (endDt.isBefore(effectiveFirst)) endDt = effectiveFirst;
 
-          final picked = await showDateRangePicker(
+          final picked = await _showFlightStyleSlotDateRangePicker(
             context: context,
-            firstDate: effectiveFirst,
-            lastDate: DateTime(2035),
-            initialDateRange: DateTimeRange(
-              start: startDt.isBefore(endDt) ? startDt : endDt,
-              end: endDt.isAfter(startDt) ? endDt : startDt,
-            ),
-            helpText: 'Select Active Dates for Slot #$slotNum',
-            cancelText: 'Cancel',
-            confirmText: 'Set Range',
+            title: 'Select Active Dates for Slot #$slotNum',
+            subtitle: 'Choose the start date and end date for this session slot',
+            initialStart: startDt,
+            initialEnd: endDt,
           );
           if (picked != null) {
             final sStr = '${picked.start.year.toString().padLeft(4, '0')}-${picked.start.month.toString().padLeft(2, '0')}-${picked.start.day.toString().padLeft(2, '0')}';
@@ -551,6 +546,523 @@ extension _BatchConfigAttendanceTabPart on _BatchControlCenterScreenState {
             Icon(Icons.arrow_drop_down, size: 18, color: isRange ? const Color(0xFF1E40AF) : Colors.blueGrey),
           ],
         ),
+      ),
+    );
+  }
+
+  Future<DateTimeRange?> _showFlightStyleSlotDateRangePicker({
+    required BuildContext context,
+    required String title,
+    required String subtitle,
+    DateTime? initialStart,
+    DateTime? initialEnd,
+  }) async {
+    final batchStart = _getBatchStartDate();
+    final batchEnd = _getBatchEndDate();
+
+    DateTime? tempStart = initialStart;
+    DateTime? tempEnd = initialEnd;
+
+    if (tempStart != null && batchStart != null && tempStart.isBefore(batchStart)) {
+      tempStart = batchStart;
+    }
+    if (tempEnd != null && batchEnd != null && tempEnd.isAfter(batchEnd)) {
+      tempEnd = batchEnd;
+    }
+    if (tempStart != null && tempEnd != null && tempStart.isAfter(tempEnd)) {
+      final swap = tempStart;
+      tempStart = tempEnd;
+      tempEnd = swap;
+    }
+    tempStart = tempStart != null
+        ? DateTime(tempStart.year, tempStart.month, tempStart.day)
+        : (batchStart ?? DateTime.now());
+    tempEnd = tempEnd != null
+        ? DateTime(tempEnd.year, tempEnd.month, tempEnd.day)
+        : (batchEnd ?? tempStart.add(const Duration(days: 7)));
+    if (batchEnd != null && tempEnd.isAfter(batchEnd)) tempEnd = batchEnd;
+
+    String activeTarget = 'start';
+    DateTime displayedMonth = DateTime(tempStart.year, tempStart.month, 1);
+    if (batchStart != null && displayedMonth.isBefore(DateTime(batchStart.year, batchStart.month, 1))) {
+      displayedMonth = DateTime(batchStart.year, batchStart.month, 1);
+    }
+
+    return showDialog<DateTimeRange?>(
+      context: context,
+      barrierDismissible: true,
+      builder: (dlgCtx) => StatefulBuilder(
+        builder: (ctx, setDlgState) {
+          final curStart = tempStart;
+          final curEnd = tempEnd;
+          final startDay = curStart != null ? DateTime(curStart.year, curStart.month, curStart.day) : null;
+          final endDay = curEnd != null ? DateTime(curEnd.year, curEnd.month, curEnd.day) : null;
+          final bool hasRange = startDay != null && endDay != null;
+
+          final daysInMonth = DateTime(displayedMonth.year, displayedMonth.month + 1, 0).day;
+          final firstWeekday = DateTime(displayedMonth.year, displayedMonth.month, 1).weekday % 7;
+          final numRows = ((firstWeekday + daysInMonth) / 7).ceil();
+
+          final bool canGoPrevMonth = batchStart == null ||
+              DateTime(displayedMonth.year, displayedMonth.month, 1)
+                  .isAfter(DateTime(batchStart.year, batchStart.month, 1));
+          final bool canGoNextMonth = batchEnd == null ||
+              DateTime(displayedMonth.year, displayedMonth.month, 1)
+                  .isBefore(DateTime(batchEnd.year, batchEnd.month, 1));
+
+          return Dialog(
+            backgroundColor: Colors.white,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 540),
+              child: SingleChildScrollView(
+                child: Padding(
+                  padding: const EdgeInsets.all(20),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      // Header
+                      Row(
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.all(8),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFEFF6FF),
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: const Icon(Icons.date_range_rounded, color: Color(0xFF1E40AF), size: 20),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  title,
+                                  style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Color(0xFF0F172A)),
+                                ),
+                                Text(
+                                  subtitle,
+                                  style: const TextStyle(fontSize: 11, color: Colors.blueGrey),
+                                ),
+                              ],
+                            ),
+                          ),
+                          IconButton(
+                            icon: const Icon(Icons.close_rounded, size: 20, color: Colors.blueGrey),
+                            onPressed: () => Navigator.pop(ctx, null),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 16),
+
+                      // Connected Start/End Tabs
+                      Container(
+                        padding: const EdgeInsets.all(4),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFF1F5F9),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: Colors.grey.shade300),
+                        ),
+                        child: Row(
+                          children: [
+                            // Start Date Tab
+                            Expanded(
+                              child: InkWell(
+                                onTap: () => setDlgState(() => activeTarget = 'start'),
+                                borderRadius: BorderRadius.circular(9),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                                  decoration: BoxDecoration(
+                                    color: activeTarget == 'start' ? Colors.white : Colors.transparent,
+                                    borderRadius: BorderRadius.circular(9),
+                                    border: activeTarget == 'start'
+                                        ? Border.all(color: const Color(0xFF1E40AF), width: 1.5)
+                                        : null,
+                                    boxShadow: activeTarget == 'start'
+                                        ? [BoxShadow(color: Colors.black.withValues(alpha: 0.05), blurRadius: 4)]
+                                        : null,
+                                  ),
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        'START DATE',
+                                        style: TextStyle(
+                                          fontSize: 9,
+                                          fontWeight: FontWeight.bold,
+                                          color: activeTarget == 'start' ? const Color(0xFF1E40AF) : Colors.blueGrey,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 2),
+                                      Text(
+                                        tempStart != null ? _formatDateWithDay(tempStart) : 'Select Start Date',
+                                        style: TextStyle(
+                                          fontSize: 13,
+                                          fontWeight: tempStart != null ? FontWeight.bold : FontWeight.normal,
+                                          color: tempStart != null
+                                              ? (activeTarget == 'start' ? const Color(0xFF1E40AF) : Colors.black87)
+                                              : Colors.blueGrey.shade400,
+                                        ),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                            const Padding(
+                              padding: EdgeInsets.symmetric(horizontal: 4),
+                              child: Icon(Icons.arrow_forward_rounded, size: 16, color: Colors.blueGrey),
+                            ),
+                            // End Date Tab
+                            Expanded(
+                              child: InkWell(
+                                onTap: () => setDlgState(() => activeTarget = 'end'),
+                                borderRadius: BorderRadius.circular(9),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                                  decoration: BoxDecoration(
+                                    color: activeTarget == 'end' ? Colors.white : Colors.transparent,
+                                    borderRadius: BorderRadius.circular(9),
+                                    border: activeTarget == 'end'
+                                        ? Border.all(color: const Color(0xFF1E40AF), width: 1.5)
+                                        : null,
+                                    boxShadow: activeTarget == 'end'
+                                        ? [BoxShadow(color: Colors.black.withValues(alpha: 0.05), blurRadius: 4)]
+                                        : null,
+                                  ),
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        'END DATE',
+                                        style: TextStyle(
+                                          fontSize: 9,
+                                          fontWeight: FontWeight.bold,
+                                          color: activeTarget == 'end' ? const Color(0xFF1E40AF) : Colors.blueGrey,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 2),
+                                      Text(
+                                        tempEnd != null ? _formatDateWithDay(tempEnd) : 'Select End Date',
+                                        style: TextStyle(
+                                          fontSize: 13,
+                                          fontWeight: tempEnd != null ? FontWeight.bold : FontWeight.normal,
+                                          color: tempEnd != null
+                                              ? (activeTarget == 'end' ? const Color(0xFF1E40AF) : Colors.black87)
+                                              : Colors.blueGrey.shade400,
+                                        ),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+
+                      // Hint Banner
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFEFF6FF),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: const Color(0xFFBFDBFE)),
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(Icons.info_outline_rounded, size: 15, color: Color(0xFF1E40AF)),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                tempStart == null
+                                    ? 'Tap any calendar date to select your START date.'
+                                    : (tempEnd == null
+                                        ? 'Tap any calendar date to select your END date.'
+                                        : (activeTarget == 'start'
+                                            ? 'Tap any calendar date to change your START date.'
+                                            : 'Tap any calendar date to change your END date.')),
+                                style: const TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600,
+                                  color: Color(0xFF1E40AF),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+
+                      // Month Navigation Bar
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          IconButton(
+                            icon: const Icon(Icons.chevron_left_rounded, size: 24),
+                            onPressed: canGoPrevMonth
+                                ? () {
+                                    setDlgState(() {
+                                      displayedMonth = DateTime(displayedMonth.year, displayedMonth.month - 1, 1);
+                                    });
+                                  }
+                                : null,
+                          ),
+                          Row(
+                            children: [
+                              Text(
+                                '${kMonths[displayedMonth.month - 1]} ${displayedMonth.year}',
+                                style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: Color(0xFF0F172A)),
+                              ),
+                              const SizedBox(width: 8),
+                              InkWell(
+                                onTap: () {
+                                  setDlgState(() {
+                                    final now = DateTime.now();
+                                    DateTime targetMonth = DateTime(now.year, now.month, 1);
+                                    if (batchStart != null && targetMonth.isBefore(DateTime(batchStart.year, batchStart.month, 1))) {
+                                      targetMonth = DateTime(batchStart.year, batchStart.month, 1);
+                                    } else if (batchEnd != null && targetMonth.isAfter(DateTime(batchEnd.year, batchEnd.month, 1))) {
+                                      targetMonth = DateTime(batchEnd.year, batchEnd.month, 1);
+                                    }
+                                    displayedMonth = targetMonth;
+                                  });
+                                },
+                                borderRadius: BorderRadius.circular(4),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                  decoration: BoxDecoration(
+                                    color: Colors.grey.shade100,
+                                    borderRadius: BorderRadius.circular(4),
+                                    border: Border.all(color: Colors.grey.shade300),
+                                  ),
+                                  child: const Text('This Month', style: TextStyle(fontSize: 10, color: Colors.blueGrey)),
+                                ),
+                              ),
+                            ],
+                          ),
+                          IconButton(
+                            icon: const Icon(Icons.chevron_right_rounded, size: 24),
+                            onPressed: canGoNextMonth
+                                ? () {
+                                    setDlgState(() {
+                                      displayedMonth = DateTime(displayedMonth.year, displayedMonth.month + 1, 1);
+                                    });
+                                  }
+                                : null,
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+
+                      // Weekday Headers
+                      Row(
+                        children: const [
+                          Expanded(child: Center(child: Text('S', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.blueGrey)))),
+                          Expanded(child: Center(child: Text('M', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.blueGrey)))),
+                          Expanded(child: Center(child: Text('T', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.blueGrey)))),
+                          Expanded(child: Center(child: Text('W', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.blueGrey)))),
+                          Expanded(child: Center(child: Text('T', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.blueGrey)))),
+                          Expanded(child: Center(child: Text('F', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.blueGrey)))),
+                          Expanded(child: Center(child: Text('S', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.blueGrey)))),
+                        ],
+                      ),
+                      const SizedBox(height: 4),
+
+                      // Calendar Days Grid
+                      Column(
+                        children: List.generate(numRows, (rowIdx) {
+                          return Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 2),
+                            child: Row(
+                              children: List.generate(7, (colIdx) {
+                                final cellIndex = rowIdx * 7 + colIdx;
+                                final dayNum = cellIndex - firstWeekday + 1;
+
+                                if (dayNum < 1 || dayNum > daysInMonth) {
+                                  return const Expanded(child: SizedBox(height: 44));
+                                }
+
+                                final currentDay = DateTime(displayedMonth.year, displayedMonth.month, dayNum);
+                                final bool isBeforeBatch = batchStart != null && currentDay.isBefore(batchStart);
+                                final bool isAfterBatch = batchEnd != null && currentDay.isAfter(batchEnd);
+                                final bool isDayDisabled = isBeforeBatch || isAfterBatch;
+
+                                final bool isStart = !isDayDisabled && tempStart != null &&
+                                    currentDay.year == tempStart!.year &&
+                                    currentDay.month == tempStart!.month &&
+                                    currentDay.day == tempStart!.day;
+                                final bool isEnd = !isDayDisabled && tempEnd != null &&
+                                    currentDay.year == tempEnd!.year &&
+                                    currentDay.month == tempEnd!.month &&
+                                    currentDay.day == tempEnd!.day;
+                                final bool inRange = !isDayDisabled && hasRange &&
+                                    !currentDay.isBefore(startDay) &&
+                                    !currentDay.isAfter(endDay);
+
+                                BoxDecoration? stripDecor;
+                                if (inRange) {
+                                  const bg = Color(0xFFDBEAFE);
+                                  if (isStart && isEnd) {
+                                    stripDecor = BoxDecoration(color: bg, borderRadius: BorderRadius.circular(22));
+                                  } else if (isStart || colIdx == 0) {
+                                    stripDecor = const BoxDecoration(
+                                      color: bg,
+                                      borderRadius: BorderRadius.horizontal(left: Radius.circular(22)),
+                                    );
+                                  } else if (isEnd || colIdx == 6) {
+                                    stripDecor = const BoxDecoration(
+                                      color: bg,
+                                      borderRadius: BorderRadius.horizontal(right: Radius.circular(22)),
+                                    );
+                                  } else {
+                                    stripDecor = const BoxDecoration(color: bg);
+                                  }
+                                }
+
+                                return Expanded(
+                                  child: Container(
+                                    height: 44,
+                                    decoration: stripDecor,
+                                    child: InkWell(
+                                      borderRadius: BorderRadius.circular(22),
+                                      onTap: isDayDisabled
+                                          ? null
+                                          : () {
+                                              setDlgState(() {
+                                                if (tempStart == null) {
+                                                  tempStart = currentDay;
+                                                  activeTarget = 'end';
+                                                  return;
+                                                }
+                                                if (tempEnd == null) {
+                                                  if (currentDay.isBefore(tempStart!)) {
+                                                    tempStart = currentDay;
+                                                    activeTarget = 'end';
+                                                  } else {
+                                                    tempEnd = currentDay;
+                                                    activeTarget = 'end';
+                                                  }
+                                                  return;
+                                                }
+                                                if (activeTarget == 'start') {
+                                                  if (currentDay.isAfter(tempEnd!)) {
+                                                    tempStart = currentDay;
+                                                    tempEnd = currentDay;
+                                                    activeTarget = 'end';
+                                                  } else {
+                                                    tempStart = currentDay;
+                                                    activeTarget = 'end';
+                                                  }
+                                                } else if (activeTarget == 'end') {
+                                                  if (currentDay.isBefore(tempStart!)) {
+                                                    tempStart = currentDay;
+                                                    activeTarget = 'end';
+                                                  } else {
+                                                    tempEnd = currentDay;
+                                                    activeTarget = 'start';
+                                                  }
+                                                }
+                                              });
+                                            },
+                                      child: Center(
+                                        child: (isStart || isEnd)
+                                            ? Container(
+                                                width: 36,
+                                                height: 36,
+                                                decoration: const BoxDecoration(
+                                                  color: Color(0xFF1E40AF),
+                                                  shape: BoxShape.circle,
+                                                ),
+                                                child: Center(
+                                                  child: Text(
+                                                    '$dayNum',
+                                                    style: const TextStyle(
+                                                      fontSize: 12,
+                                                      fontWeight: FontWeight.bold,
+                                                      color: Colors.white,
+                                                    ),
+                                                  ),
+                                                ),
+                                              )
+                                            : Text(
+                                                '$dayNum',
+                                                style: TextStyle(
+                                                  fontSize: 12,
+                                                  fontWeight: inRange ? FontWeight.bold : FontWeight.normal,
+                                                  color: isDayDisabled
+                                                      ? Colors.grey.shade300
+                                                      : (inRange
+                                                          ? const Color(0xFF1E3A8A)
+                                                          : Colors.blueGrey.shade800),
+                                                ),
+                                              ),
+                                      ),
+                                    ),
+                                  ),
+                                );
+                              }),
+                            ),
+                          );
+                        }),
+                      ),
+                      const SizedBox(height: 16),
+                      const Divider(height: 1),
+                      const SizedBox(height: 12),
+
+                      // Footer Actions
+                      Row(
+                        children: [
+                          TextButton(
+                            onPressed: () {
+                              setDlgState(() {
+                                tempStart = batchStart ?? DateTime.now();
+                                tempEnd = batchEnd ?? tempStart!.add(const Duration(days: 7));
+                                activeTarget = 'start';
+                              });
+                            },
+                            child: const Text('Reset', style: TextStyle(color: Colors.blueGrey, fontWeight: FontWeight.bold)),
+                          ),
+                          const Spacer(),
+                          TextButton(
+                            onPressed: () => Navigator.pop(ctx, null),
+                            child: const Text('Cancel', style: TextStyle(color: Colors.grey)),
+                          ),
+                          const SizedBox(width: 8),
+                          ElevatedButton.icon(
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: const Color(0xFF1E40AF),
+                              foregroundColor: Colors.white,
+                              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                            ),
+                            icon: const Icon(Icons.check_rounded, size: 16),
+                            label: const Text('Set Range', style: TextStyle(fontWeight: FontWeight.bold)),
+                            onPressed: (tempStart != null && tempEnd != null)
+                                ? () {
+                                    if (batchStart != null && tempStart!.isBefore(batchStart)) tempStart = batchStart;
+                                    if (batchEnd != null && tempEnd!.isAfter(batchEnd)) tempEnd = batchEnd;
+                                    Navigator.pop(ctx, DateTimeRange(start: tempStart!, end: tempEnd!));
+                                  }
+                                : null,
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          );
+        },
       ),
     );
   }
