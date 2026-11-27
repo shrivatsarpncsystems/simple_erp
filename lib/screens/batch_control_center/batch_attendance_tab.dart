@@ -869,7 +869,7 @@ extension _BatchAttendanceTabPart on _BatchControlCenterScreenState {
                                 ..._levels.map((lvl) {
                                   return DropdownMenuItem<String?>(
                                     value: lvl['id'].toString(),
-                                    child: Text('#${lvl['level_order']} ${lvl['name']}', style: const TextStyle(fontSize: 12)),
+                                    child: Text('${lvl['name']}', style: const TextStyle(fontSize: 12)),
                                   );
                                 }),
                               ],
@@ -2428,56 +2428,39 @@ extension _BatchAttendanceTabPart on _BatchControlCenterScreenState {
                           ),
                           const SizedBox(height: 2),
                           Text(
-                            'Full day spreadsheet matrix. Tap any student\'s period badge to toggle Present/Absent instantly.',
+                            'Full day spreadsheet matrix. Tap any student\'s period badge to toggle Present/Absent, then click Update.',
                             style: TextStyle(fontSize: 12, color: Colors.blueGrey.shade600),
                           ),
                         ],
                       ),
                     ),
-                    if (_selectedSession != null) ...[
-                      OutlinedButton.icon(
-                        icon: const Icon(Icons.arrow_back_rounded, size: 14),
-                        label: const Text('Back to Session'),
-                        style: OutlinedButton.styleFrom(
-                          foregroundColor: const Color(0xFF1E40AF),
-                          side: const BorderSide(color: Color(0xFF1E40AF)),
-                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                        ),
-                        onPressed: () => setState(() => _explorerViewMode = 'session'),
-                      ),
-                      const SizedBox(width: 8),
-                    ],
+                    const SizedBox(width: 12),
                     ElevatedButton.icon(
-                      icon: const Icon(Icons.done_all_rounded, size: 14),
-                      label: const Text('Mark All Present'),
+                      icon: _isDayAttendanceUpdating
+                          ? const SizedBox(
+                              width: 14,
+                              height: 14,
+                              child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2),
+                            )
+                          : const Icon(Icons.check_circle_outline_rounded, size: 16),
+                      label: Text(
+                        _pendingDayAttendanceChanges.isNotEmpty
+                            ? 'Update (${_pendingDayAttendanceChanges.length})'
+                            : 'Update',
+                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                      ),
                       style: ElevatedButton.styleFrom(
-                        backgroundColor: const Color(0xFF15803D),
+                        backgroundColor: _pendingDayAttendanceChanges.isNotEmpty
+                            ? const Color(0xFF1E40AF)
+                            : const Color(0xFF2563EB),
                         foregroundColor: Colors.white,
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                        elevation: _pendingDayAttendanceChanges.isNotEmpty ? 2 : 0,
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                       ),
-                      onPressed: () => _markAllDayAttendance(dateStr, 'present'),
-                    ),
-                    const SizedBox(width: 8),
-                    OutlinedButton.icon(
-                      icon: const Icon(Icons.clear_all_rounded, size: 14),
-                      label: const Text('Mark All Absent'),
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: Colors.red.shade800,
-                        side: BorderSide(color: Colors.red.shade300),
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                      ),
-                      onPressed: () => _markAllDayAttendance(dateStr, 'absent'),
-                    ),
-                    const SizedBox(width: 8),
-                    OutlinedButton.icon(
-                      icon: const Icon(Icons.view_column_rounded, size: 14),
-                      label: const Text('Columns'),
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: const Color(0xFF1E40AF),
-                        side: const BorderSide(color: Color(0xFF1E40AF)),
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                      ),
-                      onPressed: () => _showSessionAttributesDialog(null),
+                      onPressed: _isDayAttendanceUpdating
+                          ? null
+                          : () => _saveDayAttendanceChanges(dateStr, daySessions),
                     ),
                   ],
                 ),
@@ -2658,6 +2641,8 @@ extension _BatchAttendanceTabPart on _BatchControlCenterScreenState {
                       final bool isPresent = st == 'present' || st == 'late';
                       if (isPresent) studentAttendedToday++;
 
+                      final isPending = _pendingDayAttendanceChanges.containsKey('$sId:$sessId');
+
                       cells.add(
                         DataCell(
                           Center(
@@ -2674,7 +2659,10 @@ extension _BatchAttendanceTabPart on _BatchControlCenterScreenState {
                                   color: isPresent ? Colors.green.shade50 : Colors.red.shade50,
                                   borderRadius: BorderRadius.circular(6),
                                   border: Border.all(
-                                    color: isPresent ? Colors.green.shade300 : Colors.red.shade300,
+                                    color: isPending
+                                        ? (isPresent ? Colors.green.shade700 : Colors.red.shade700)
+                                        : (isPresent ? Colors.green.shade300 : Colors.red.shade300),
+                                    width: isPending ? 1.8 : 1.0,
                                   ),
                                 ),
                                 child: Row(
@@ -2694,6 +2682,17 @@ extension _BatchAttendanceTabPart on _BatchControlCenterScreenState {
                                         color: isPresent ? Colors.green.shade900 : Colors.red.shade900,
                                       ),
                                     ),
+                                    if (isPending) ...[
+                                      const SizedBox(width: 4),
+                                      Container(
+                                        width: 5,
+                                        height: 5,
+                                        decoration: BoxDecoration(
+                                          color: isPresent ? Colors.green.shade800 : Colors.red.shade800,
+                                          shape: BoxShape.circle,
+                                        ),
+                                      ),
+                                    ],
                                   ],
                                 ),
                               ),
@@ -3258,13 +3257,14 @@ extension _BatchAttendanceTabPart on _BatchControlCenterScreenState {
     );
   }
 
-  Future<void> _toggleDayAttendance({
+  void _toggleDayAttendance({
     required String studentId,
     required Map<String, dynamic> session,
     required String newStatus,
-  }) async {
+  }) {
     final sId = session['id'].toString();
     final sDate = session['session_date']?.toString() ?? _selectedDateStr ?? '';
+    final key = '$studentId:$sId';
 
     setState(() {
       final existingIdx = _allBatchAttendance.indexWhere(
@@ -3285,79 +3285,65 @@ extension _BatchAttendanceTabPart on _BatchControlCenterScreenState {
       if (_selectedSession?['id']?.toString() == sId) {
         _tempAttendanceStatus[studentId] = newStatus;
       }
-    });
 
-    try {
-      await supabase.from('attendance_records').upsert({
-        'batch_id': widget.batch['id'],
-        'session_id': sId,
+      _pendingDayAttendanceChanges[key] = {
         'student_id': studentId,
+        'session_id': sId,
         'session_date': sDate,
         'status': newStatus,
-        'verification_mode': 'manual',
-        'updated_at': DateTime.now().toIso8601String(),
-      }, onConflict: 'student_id, session_id');
-    } catch (e) {
-      debugPrint('Error updating day attendance: $e');
-    }
+      };
+    });
   }
 
-  Future<void> _markAllDayAttendance(String dateStr, String targetStatus) async {
-    final daySessions = _sessions.where((s) => s['session_date']?.toString() == dateStr).toList();
-    if (daySessions.isEmpty || _students.isEmpty) return;
+  Future<void> _saveDayAttendanceChanges(String dateStr, List<Map<String, dynamic>> daySessions) async {
+    if (_pendingDayAttendanceChanges.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('All day attendance is up to date! ✅')),
+      );
+      return;
+    }
 
-    final recordsToUpsert = <Map<String, dynamic>>[];
-    final nowIso = DateTime.now().toIso8601String();
+    setState(() => _isDayAttendanceUpdating = true);
 
-    setState(() {
-      for (final sess in daySessions) {
-        final sessId = sess['id'].toString();
-        for (final st in _students) {
-          final stId = st['id'].toString();
-          final existingIdx = _allBatchAttendance.indexWhere(
-            (r) => r['student_id']?.toString() == stId && r['session_id']?.toString() == sessId,
-          );
-          if (existingIdx != -1) {
-            _allBatchAttendance[existingIdx]['status'] = targetStatus;
-          } else {
-            _allBatchAttendance.add({
-              'batch_id': widget.batch['id'],
-              'session_id': sessId,
-              'student_id': stId,
-              'session_date': dateStr,
-              'status': targetStatus,
-            });
-          }
-          if (_selectedSession?['id']?.toString() == sessId) {
-            _tempAttendanceStatus[stId] = targetStatus;
-          }
-
-          recordsToUpsert.add({
-            'batch_id': widget.batch['id'],
-            'session_id': sessId,
-            'student_id': stId,
-            'session_date': dateStr,
-            'status': targetStatus,
-            'verification_mode': 'manual',
-            'updated_at': nowIso,
-          });
-        }
-      }
-      _invalidateOptimizationCaches();
-    });
+    final recordsToUpsert = _pendingDayAttendanceChanges.values.map((item) => {
+      'organization_id': widget.organization['id'],
+      'batch_id': widget.batch['id'],
+      'session_id': item['session_id'],
+      'student_id': item['student_id'],
+      'session_date': item['session_date'],
+      'status': item['status'],
+      'verification_mode': 'manual',
+      'marked_at': DateTime.now().toIso8601String(),
+    }).toList();
 
     try {
       await supabase.from('attendance_records').upsert(recordsToUpsert, onConflict: 'student_id, session_id');
+      final updatedCount = _pendingDayAttendanceChanges.length;
+
+      setState(() {
+        _pendingDayAttendanceChanges.clear();
+        _isDayAttendanceUpdating = false;
+      });
+
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Marked all students as ${targetStatus.toUpperCase()} for all ${daySessions.length} sessions on $dateStr.'),
-            backgroundColor: targetStatus == 'present' ? const Color(0xFF15803D) : const Color(0xFFDC2626),
+            content: Text('Updated $updatedCount attendance change(s) successfully! ✅'),
+            backgroundColor: const Color(0xFF15803D),
+            duration: const Duration(seconds: 2),
           ),
         );
       }
     } catch (e) {
-      debugPrint('Error marking all day attendance: $e');
+      setState(() => _isDayAttendanceUpdating = false);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Failed to update attendance: $e'),
+            backgroundColor: Colors.red,
+          ),
+        );
+      }
     }
   }
 }

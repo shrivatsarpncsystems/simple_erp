@@ -219,12 +219,18 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
         }
         final rawDur = item['duration'];
         item['duration'] = (rawDur is num) ? rawDur.toInt() : 60;
+        item['date_scope'] = item['date_scope']?.toString() ?? 'forever';
+        item['start_date'] = item['start_date']?.toString();
+        item['end_date'] = item['end_date']?.toString();
         result.add(item);
       } else {
         result.add({
           'slot': i + 1,
           'name': count == 1 ? 'Session #(auto)' : 'Session #${i + 1}',
           'duration': 60,
+          'date_scope': 'forever',
+          'start_date': null,
+          'end_date': null,
         });
       }
     }
@@ -243,6 +249,20 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
     final ctrl = TextEditingController(text: initialText);
     _slotNameControllers[slot] = ctrl;
     return ctrl;
+  }
+
+  final Map<int, Map<String, dynamic>> _slotDateConfigs = {};
+  Map<String, dynamic> _getSlotDateConfig(int slot, Map<String, dynamic>? tmpl) {
+    if (_slotDateConfigs.containsKey(slot)) {
+      return _slotDateConfigs[slot]!;
+    }
+    final cfg = {
+      'date_scope': tmpl?['date_scope']?.toString() ?? 'forever',
+      'start_date': tmpl?['start_date']?.toString(),
+      'end_date': tmpl?['end_date']?.toString(),
+    };
+    _slotDateConfigs[slot] = cfg;
+    return cfg;
   }
 
   Map<String, dynamic>? _registrationConfigInternal;
@@ -826,6 +846,8 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
   set _attendanceFilterStatus(String val) => _attendanceFilterStatusInternal = val;
 
   bool _isAttendanceSaving = false;
+  bool _isDayAttendanceUpdating = false;
+  final Map<String, Map<String, dynamic>> _pendingDayAttendanceChanges = {};
   bool _showQrCodePanel = false;
   String? _studentSearchQueryInternal;
   String get _studentSearchQuery => _studentSearchQueryInternal ??= '';
@@ -1626,17 +1648,31 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
     }
 
     String getDefaultTitleForSlot(int slot, DateTime date) {
+      final fDate = formatDate(date);
       if (slot <= templates.length) {
-        final tmplName = (templates[slot - 1]['name'] ?? '').toString().trim();
-        if (tmplName.isNotEmpty) {
-          return resolveSessionTitle(template: tmplName, slot: slot, date: date);
+        final tmpl = templates[slot - 1];
+        final tmplName = (tmpl['name'] ?? '').toString().trim();
+        final dateScope = tmpl['date_scope']?.toString() ?? 'forever';
+        if (dateScope == 'range') {
+          final sDate = tmpl['start_date']?.toString();
+          final eDate = tmpl['end_date']?.toString();
+          if (sDate != null && eDate != null && sDate.isNotEmpty && eDate.isNotEmpty) {
+            if (fDate.compareTo(sDate) >= 0 && fDate.compareTo(eDate) <= 0) {
+              if (tmplName.isNotEmpty) {
+                return resolveSessionTitle(template: tmplName, slot: slot, date: date);
+              }
+            } else if (fDate.compareTo(eDate) > 0) {
+              // Range is over: format as e.g. "24 Nov Session 3"
+              return '${date.day} ${kMonthsShort[date.month - 1]} Session $slot';
+            }
+          }
+        } else if (dateScope == 'forever') {
+          if (tmplName.isNotEmpty) {
+            return resolveSessionTitle(template: tmplName, slot: slot, date: date);
+          }
         }
       }
-      return resolveSessionTitle(
-        template: dailyCount > 1 ? 'Slot #$slot' : 'Session #(auto)',
-        slot: slot,
-        date: date,
-      );
+      return '${date.day} ${kMonthsShort[date.month - 1]} Session $slot';
     }
 
     int getDefaultDurationForSlot(int slot) {
@@ -1838,8 +1874,18 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
                                 try {
                                   for (int i = 0; i < dailyCount; i++) {
                                     final tmpl = i < templates.length ? templates[i] : null;
+                                    String tmplName = tmpl?['name']?.toString() ?? 'Slot #${i + 1}';
+                                    if (tmpl != null && tmpl['date_scope'] == 'range') {
+                                      final sDate = tmpl['start_date']?.toString();
+                                      final eDate = tmpl['end_date']?.toString();
+                                      if (sDate != null && eDate != null && sDate.isNotEmpty && eDate.isNotEmpty) {
+                                        if (fDate.compareTo(sDate) < 0 || fDate.compareTo(eDate) > 0) {
+                                          tmplName = '${selectedDate.day} ${kMonthsShort[selectedDate.month - 1]} Session ${i + 1}';
+                                        }
+                                      }
+                                    }
                                     final sName = resolveSessionTitle(
-                                      template: tmpl?['name']?.toString() ?? 'Slot #${i + 1}',
+                                      template: tmplName,
                                       slot: i + 1,
                                       date: selectedDate,
                                     );

@@ -267,12 +267,10 @@ extension _BatchConfigAttendanceTabPart on _BatchControlCenterScreenState {
             Column(
               children: List.generate(currentCount, (idx) {
                 final slotNum = idx + 1;
-                final existingTmpl = idx < effectiveTemplates.length ? effectiveTemplates[idx] : null;
+                final tmpl = idx < effectiveTemplates.length ? effectiveTemplates[idx] : null;
                 final defaultName = currentCount == 1 ? 'Session #(auto)' : 'Session #$slotNum';
-                final initialName = existingTmpl?['name']?.toString() ?? defaultName;
+                final initialName = tmpl?['name']?.toString() ?? defaultName;
                 final ctrl = _getSlotNameController(slotNum, initialName);
-                final rawDur = existingTmpl?['duration'];
-                final duration = (rawDur is num) ? rawDur.toInt() : 60;
 
                 final currentText = ctrl.text.trim();
                 final isDuplicate = currentCount > 1 && currentText.isNotEmpty && List.generate(currentCount, (otherIdx) {
@@ -287,6 +285,19 @@ extension _BatchConfigAttendanceTabPart on _BatchControlCenterScreenState {
                   slot: slotNum,
                   date: DateTime.now(),
                 );
+
+                final dateCfg = _getSlotDateConfig(slotNum, tmpl);
+                final isRange = dateCfg['date_scope'] == 'range' && dateCfg['start_date'] != null && dateCfg['end_date'] != null;
+                final startDateStr = dateCfg['start_date']?.toString();
+                final endDateStr = dateCfg['end_date']?.toString();
+                String rangeChipLabel = '';
+                if (isRange) {
+                  final sDt = DateTime.tryParse(startDateStr ?? '');
+                  final eDt = DateTime.tryParse(endDateStr ?? '');
+                  if (sDt != null && eDt != null) {
+                    rangeChipLabel = '${sDt.day} ${kMonthsShort[sDt.month - 1]} – ${eDt.day} ${kMonthsShort[eDt.month - 1]}';
+                  }
+                }
 
                 return Container(
                   margin: const EdgeInsets.only(bottom: 10),
@@ -328,27 +339,7 @@ extension _BatchConfigAttendanceTabPart on _BatchControlCenterScreenState {
                             ),
                           ),
                           const SizedBox(width: 12),
-                          DropdownButton<int>(
-                            value: [30, 45, 60, 90, 120].contains(duration) ? duration : 60,
-                            items: const [
-                              DropdownMenuItem(value: 30, child: Text('30 mins', style: TextStyle(fontSize: 12))),
-                              DropdownMenuItem(value: 45, child: Text('45 mins', style: TextStyle(fontSize: 12))),
-                              DropdownMenuItem(value: 60, child: Text('60 mins', style: TextStyle(fontSize: 12))),
-                              DropdownMenuItem(value: 90, child: Text('90 mins', style: TextStyle(fontSize: 12))),
-                              DropdownMenuItem(value: 120, child: Text('120 mins', style: TextStyle(fontSize: 12))),
-                            ],
-                            onChanged: (newDur) {
-                              if (newDur != null) {
-                                final tmpls = _getEffectiveDailySessionTemplates();
-                                if (idx < tmpls.length) {
-                                  tmpls[idx]['duration'] = newDur;
-                                  final newConfig = Map<String, dynamic>.from(_attendanceConfig);
-                                  newConfig['daily_session_templates'] = tmpls;
-                                  updateState(() => _attendanceConfig = newConfig);
-                                }
-                              }
-                            },
-                          ),
+                          _buildSlotDatePickerOption(slotNum, tmpl),
                         ],
                       ),
                       const SizedBox(height: 6),
@@ -361,6 +352,28 @@ extension _BatchConfigAttendanceTabPart on _BatchControlCenterScreenState {
                             'Sample Title: "$previewTitle"',
                             style: const TextStyle(fontSize: 11, color: Color(0xFF1E40AF), fontWeight: FontWeight.w600),
                           ),
+                          if (isRange && rangeChipLabel.isNotEmpty) ...[
+                            const SizedBox(width: 12),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFEFF6FF),
+                                borderRadius: BorderRadius.circular(4),
+                                border: Border.all(color: const Color(0xFF93C5FD)),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const Icon(Icons.date_range_rounded, size: 11, color: Color(0xFF1E40AF)),
+                                  const SizedBox(width: 4),
+                                  Text(
+                                    'Active: $rangeChipLabel',
+                                    style: const TextStyle(fontSize: 10, color: Color(0xFF1E40AF), fontWeight: FontWeight.bold),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
                           if (isDuplicate) ...[
                             const Spacer(),
                             Icon(Icons.warning_amber_rounded, size: 14, color: Colors.red.shade700),
@@ -378,81 +391,399 @@ extension _BatchConfigAttendanceTabPart on _BatchControlCenterScreenState {
               }),
             ),
 
-            const SizedBox(height: 14),
+            const SizedBox(height: 16),
             ElevatedButton.icon(
               style: ElevatedButton.styleFrom(
                 backgroundColor: const Color(0xFF1E40AF),
                 foregroundColor: Colors.white,
-                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 13),
                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                elevation: 1,
               ),
-              icon: const Icon(Icons.check_rounded, size: 18),
-              label: const Text('Save Daily Session Templates', style: TextStyle(fontWeight: FontWeight.bold)),
-              onPressed: () async {
-                try {
-                  final newTemplates = <Map<String, dynamic>>[];
-                  final currentTmpls = _getEffectiveDailySessionTemplates();
-                  for (int i = 0; i < currentCount; i++) {
-                    final slotNum = i + 1;
-                    final fallbackName = currentCount == 1 ? 'Session #(auto)' : 'Session #$slotNum';
-                    final name = _getSlotNameController(slotNum, fallbackName).text.trim();
-                    final dur = i < currentTmpls.length ? (currentTmpls[i]['duration'] ?? 60) : 60;
-                    newTemplates.add({
-                      'slot': slotNum,
-                      'name': name.isEmpty ? fallbackName : name,
-                      'duration': dur,
-                    });
-                  }
-
-                  if (currentCount > 1) {
-                    final namesList = newTemplates.map((t) => t['name'].toString().trim().toLowerCase()).toList();
-                    final duplicateNames = namesList.where((name) => namesList.where((n) => n == name).length > 1).toSet();
-                    if (duplicateNames.isNotEmpty) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text('Each daily session slot must have a unique default name or subject (e.g. Slot 1: Science, Slot 2: Maths). Please resolve duplicate slot names before saving.'),
-                          backgroundColor: Colors.orange,
-                        ),
-                      );
-                      return;
-                    }
-                  }
-
-                  final newConfig = Map<String, dynamic>.from(_attendanceConfig);
-                  newConfig['daily_sessions_count'] = currentCount;
-                  newConfig['daily_session_templates'] = newTemplates;
-
-                  await supabase.from('batches').update({
-                    'attendance_config': newConfig,
-                  }).eq('id', widget.batch['id']);
-
-                  updateState(() {
-                    _slotNameControllers.clear();
-                    _attendanceConfig = newConfig;
-                    widget.batch['attendance_config'] = newConfig;
-                  });
-
-                  if (mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                        content: Text('Daily session schedule and subject templates saved!'),
-                        backgroundColor: Color(0xFF15803D),
-                      ),
-                    );
-                  }
-                } catch (e) {
-                  if (mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(content: Text('Failed to save templates: $e'), backgroundColor: Colors.red),
-                    );
-                  }
-                }
-              },
+              icon: const Icon(Icons.check_circle_rounded, size: 19),
+              label: const Text('Apply & Save', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+              onPressed: _applyAndSaveTemplates,
             ),
           ],
         ),
       ),
     );
+  }
+
+  Widget _buildSlotDatePickerOption(int slotNum, Map<String, dynamic>? tmpl) {
+    final cfg = _getSlotDateConfig(slotNum, tmpl);
+    final isRange = cfg['date_scope'] == 'range' && cfg['start_date'] != null && cfg['end_date'] != null;
+    final startDateStr = cfg['start_date']?.toString();
+    final endDateStr = cfg['end_date']?.toString();
+
+    String label = 'Forever';
+    if (isRange) {
+      final startDt = DateTime.tryParse(startDateStr ?? '');
+      final endDt = DateTime.tryParse(endDateStr ?? '');
+      if (startDt != null && endDt != null) {
+        if (startDt.year == endDt.year) {
+          label = '${startDt.day} ${kMonthsShort[startDt.month - 1]} – ${endDt.day} ${kMonthsShort[endDt.month - 1]}';
+        } else {
+          label = '${startDt.day} ${kMonthsShort[startDt.month - 1]} ${startDt.year} – ${endDt.day} ${kMonthsShort[endDt.month - 1]} ${endDt.year}';
+        }
+      }
+    }
+
+    return PopupMenuButton<String>(
+      tooltip: 'Select active dates for Slot #$slotNum',
+      offset: const Offset(0, 40),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+      onSelected: (val) async {
+        if (val == 'forever') {
+          updateState(() {
+            _slotDateConfigs[slotNum] = {
+              'date_scope': 'forever',
+              'start_date': null,
+              'end_date': null,
+            };
+          });
+        } else if (val == 'custom') {
+          final startDt = DateTime.tryParse(startDateStr ?? '') ?? DateTime.now();
+          final endDt = DateTime.tryParse(endDateStr ?? '') ?? DateTime.now().add(const Duration(days: 3));
+          final picked = await showDateRangePicker(
+            context: context,
+            firstDate: DateTime(2020),
+            lastDate: DateTime(2035),
+            initialDateRange: DateTimeRange(
+              start: startDt.isBefore(endDt) ? startDt : endDt,
+              end: endDt.isAfter(startDt) ? endDt : startDt,
+            ),
+            helpText: 'Select Active Dates for Slot #$slotNum',
+            cancelText: 'Cancel',
+            confirmText: 'Set Range',
+          );
+          if (picked != null) {
+            final sStr = '${picked.start.year.toString().padLeft(4, '0')}-${picked.start.month.toString().padLeft(2, '0')}-${picked.start.day.toString().padLeft(2, '0')}';
+            final eStr = '${picked.end.year.toString().padLeft(4, '0')}-${picked.end.month.toString().padLeft(2, '0')}-${picked.end.day.toString().padLeft(2, '0')}';
+            updateState(() {
+              _slotDateConfigs[slotNum] = {
+                'date_scope': 'range',
+                'start_date': sStr,
+                'end_date': eStr,
+              };
+            });
+          }
+        }
+      },
+      itemBuilder: (ctx) => [
+        PopupMenuItem(
+          value: 'forever',
+          child: Row(
+            children: [
+              Icon(Icons.all_inclusive_rounded, size: 18, color: !isRange ? const Color(0xFF1E40AF) : Colors.grey),
+              const SizedBox(width: 10),
+              Text(
+                'Forever (From Today Onwards)',
+                style: TextStyle(
+                  fontWeight: !isRange ? FontWeight.bold : FontWeight.normal,
+                  color: !isRange ? const Color(0xFF1E40AF) : const Color(0xFF1E293B),
+                  fontSize: 13,
+                ),
+              ),
+              if (!isRange) ...[
+                const Spacer(),
+                const Icon(Icons.check_rounded, size: 16, color: Color(0xFF1E40AF)),
+              ],
+            ],
+          ),
+        ),
+        PopupMenuItem(
+          value: 'custom',
+          child: Row(
+            children: [
+              Icon(Icons.date_range_rounded, size: 18, color: isRange ? const Color(0xFF1E40AF) : Colors.grey),
+              const SizedBox(width: 10),
+              Text(
+                isRange ? 'Change Date Range...' : 'Certain Date Range...',
+                style: TextStyle(
+                  fontWeight: isRange ? FontWeight.bold : FontWeight.normal,
+                  color: isRange ? const Color(0xFF1E40AF) : const Color(0xFF1E293B),
+                  fontSize: 13,
+                ),
+              ),
+              if (isRange) ...[
+                const Spacer(),
+                const Icon(Icons.check_rounded, size: 16, color: Color(0xFF1E40AF)),
+              ],
+            ],
+          ),
+        ),
+      ],
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        decoration: BoxDecoration(
+          color: isRange ? const Color(0xFFEFF6FF) : Colors.grey.shade50,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(
+            color: isRange ? const Color(0xFF3B82F6) : Colors.grey.shade300,
+            width: isRange ? 1.5 : 1,
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              isRange ? Icons.event_available_rounded : Icons.all_inclusive_rounded,
+              size: 15,
+              color: isRange ? const Color(0xFF1E40AF) : Colors.blueGrey,
+            ),
+            const SizedBox(width: 6),
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: isRange ? FontWeight.bold : FontWeight.w600,
+                color: isRange ? const Color(0xFF1E40AF) : const Color(0xFF334155),
+              ),
+            ),
+            const SizedBox(width: 4),
+            Icon(Icons.arrow_drop_down, size: 18, color: isRange ? const Color(0xFF1E40AF) : Colors.blueGrey),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _applyAndSaveTemplates() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+        title: const Row(
+          children: [
+            Icon(Icons.help_outline_rounded, color: Color(0xFF1E40AF), size: 24),
+            SizedBox(width: 8),
+            Text('Apply & Save Templates?', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 17)),
+          ],
+        ),
+        content: const Text(
+          'This will save your session templates and apply them:\n\n'
+          '• "Forever" applies from today onwards into the future (past / yesterday sessions will NOT be changed).\n'
+          '• "Certain Date Range" updates sessions within that date range. If the range is over, sessions are kept as e.g. "24 Nov Session 3".\n\n'
+          'Do you want to proceed?',
+          style: TextStyle(fontSize: 13, height: 1.4),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('No', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.grey)),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFF1E40AF),
+              foregroundColor: Colors.white,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+            ),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Yes, Apply & Save', style: TextStyle(fontWeight: FontWeight.bold)),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true) return;
+
+    try {
+      final currentCount = _dailySessionsCount;
+      final newTemplates = <Map<String, dynamic>>[];
+      final currentTmpls = _getEffectiveDailySessionTemplates();
+      for (int i = 0; i < currentCount; i++) {
+        final slotNum = i + 1;
+        final fallbackName = currentCount == 1 ? 'Session #(auto)' : 'Session #$slotNum';
+        final name = _getSlotNameController(slotNum, fallbackName).text.trim();
+        final dur = i < currentTmpls.length ? (currentTmpls[i]['duration'] ?? 60) : 60;
+        final dateCfg = _getSlotDateConfig(slotNum, i < currentTmpls.length ? currentTmpls[i] : null);
+        newTemplates.add({
+          'slot': slotNum,
+          'name': name.isEmpty ? fallbackName : name,
+          'duration': dur,
+          'date_scope': dateCfg['date_scope'] ?? 'forever',
+          'start_date': dateCfg['start_date'],
+          'end_date': dateCfg['end_date'],
+        });
+      }
+
+      if (currentCount > 1) {
+        final namesList = newTemplates.map((t) => t['name'].toString().trim().toLowerCase()).toList();
+        final duplicateNames = namesList.where((name) => namesList.where((n) => n == name).length > 1).toSet();
+        if (duplicateNames.isNotEmpty) {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text('Each daily session slot must have a unique default name or subject before saving.'),
+                backgroundColor: Colors.orange,
+              ),
+            );
+          }
+          return;
+        }
+      }
+
+      final newConfig = Map<String, dynamic>.from(_attendanceConfig);
+      newConfig['daily_sessions_count'] = currentCount;
+      newConfig['daily_session_templates'] = newTemplates;
+
+      await supabase.from('batches').update({
+        'attendance_config': newConfig,
+      }).eq('id', widget.batch['id']);
+
+      final sorted = _chronologicalSessions;
+      int updatedCount = 0;
+
+      if (sorted.isNotEmpty) {
+        final uniqueDatesList = sorted
+            .map((s) => s['session_date']?.toString())
+            .whereType<String>()
+            .toSet()
+            .toList()
+          ..sort();
+
+        final now = DateTime.now();
+        final todayStr = '${now.year.toString().padLeft(4, '0')}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
+        int globalCount = 0;
+        final subjectCounts = <int, int>{};
+        final updateFutures = <Future>[];
+
+        for (final s in sorted) {
+          globalCount++;
+          final slot = (s['slot_index'] as num?)?.toInt() ?? 1;
+          final tmpl = newTemplates.firstWhere(
+            (t) => t['slot'] == slot,
+            orElse: () => {'name': currentCount == 1 ? 'Session #(auto)' : 'Session #$slot'},
+          );
+          String templatePattern = tmpl['name']?.toString() ?? 'Session #$slot';
+
+          final currentSubjCount = (subjectCounts[slot] ?? 0) + 1;
+          subjectCounts[slot] = currentSubjCount;
+
+          // Check Date Scope Filter:
+          final dateScope = tmpl['date_scope']?.toString() ?? 'forever';
+          final sDate = s['session_date']?.toString() ?? '';
+          final sDt = DateTime.tryParse(sDate) ?? now;
+
+          if (dateScope == 'forever') {
+            // "forever means from today to forever it should not change yesterdays......"
+            if (sDate.isNotEmpty && sDate.compareTo(todayStr) < 0) {
+              // Past session before today: keep untouched!
+              continue;
+            }
+          } else if (dateScope == 'range') {
+            final startStr = tmpl['start_date']?.toString();
+            final endStr = tmpl['end_date']?.toString();
+            if (startStr != null && endStr != null && sDate.isNotEmpty) {
+              if (sDate.compareTo(startStr) < 0) {
+                // Before the specified range began: keep untouched!
+                continue;
+              } else if (sDate.compareTo(endStr) > 0) {
+                // "lets say certain range is over for specified session...... then we shall keep it like 24 nov session 3 something like that"
+                templatePattern = '${sDt.day} ${kMonthsShort[sDt.month - 1]} Session $slot';
+              }
+            }
+          }
+
+          int dayNumber = uniqueDatesList.indexOf(sDate) + 1;
+          if (dayNumber == 0) dayNumber = 1;
+
+          final daySub = (slot == 1) ? '$dayNumber' : '$dayNumber.${slot - 1}';
+          final daySub0 = (slot == 1) ? '$dayNumber' : (slot == 2 ? '$dayNumber.0' : '$dayNumber.${slot - 2}');
+          final slotSub = (slot == 1) ? '' : '.${slot - 1}';
+          final slotSub0 = (slot == 1) ? '' : (slot == 2 ? '.0' : '.${slot - 2}');
+
+          String resolvedTitle = templatePattern
+              .replaceAll('(day.sub0)', daySub0)
+              .replaceAll('{day.sub0}', daySub0)
+              .replaceAll('(day.sub)', daySub)
+              .replaceAll('{day.sub}', daySub)
+              .replaceAll('(day).(slot0)', '$dayNumber.${slot - 1}')
+              .replaceAll('(day).(slot)', '$dayNumber.$slot')
+              .replaceAll('{day}.{slot0}', '$dayNumber.${slot - 1}')
+              .replaceAll('{day}.{slot}', '$dayNumber.$slot')
+              .replaceAll('(slot_sub0)', slotSub0)
+              .replaceAll('{slot_sub0}', slotSub0)
+              .replaceAll('(slot_sub)', slotSub)
+              .replaceAll('{slot_sub}', slotSub)
+              .replaceAll('(day)', '$dayNumber')
+              .replaceAll('{day}', '$dayNumber')
+              .replaceAll('(slot0)', '${slot - 1}')
+              .replaceAll('(slot)', '$slot')
+              .replaceAll('{slot0}', '${slot - 1}')
+              .replaceAll('{slot}', '$slot')
+              .replaceAll('#(subject_auto)', '#$currentSubjCount')
+              .replaceAll('(subject_auto)', '$currentSubjCount')
+              .replaceAll('#{subject_auto}', '#$currentSubjCount')
+              .replaceAll('{subject_auto}', '$currentSubjCount')
+              .replaceAll('#(subject_count)', '#$currentSubjCount')
+              .replaceAll('(subject_count)', '$currentSubjCount')
+              .replaceAll('#{subject_count}', '#$currentSubjCount')
+              .replaceAll('{subject_count}', '$currentSubjCount')
+              .replaceAll('#(sub_auto)', '#$currentSubjCount')
+              .replaceAll('(sub_auto)', '$currentSubjCount')
+              .replaceAll('#{sub_auto}', '#$currentSubjCount')
+              .replaceAll('{sub_auto}', '$currentSubjCount')
+              .replaceAll('#(auto)', '#$globalCount')
+              .replaceAll('(auto)', '$globalCount')
+              .replaceAll('#{auto}', '#$globalCount')
+              .replaceAll('{auto}', '$globalCount')
+              .trim();
+
+          if (resolvedTitle.isEmpty) {
+            resolvedTitle = currentCount > 1 ? 'Slot #$slot' : 'Session #$globalCount';
+          }
+
+          s['title'] = resolvedTitle;
+          s['slot_name'] = templatePattern;
+          updatedCount++;
+
+          updateFutures.add(
+            supabase.from('class_sessions').update({
+              'title': resolvedTitle,
+              'slot_name': templatePattern,
+            }).eq('id', s['id']),
+          );
+        }
+
+        if (updateFutures.isNotEmpty) {
+          await Future.wait(updateFutures);
+        }
+      }
+
+      updateState(() {
+        _slotNameControllers.clear();
+        _slotDateConfigs.clear();
+        _attendanceConfig = newConfig;
+        widget.batch['attendance_config'] = newConfig;
+        if (_selectedSession != null && sorted.isNotEmpty) {
+          final matched = sorted.firstWhere(
+            (sess) => sess['id'] == _selectedSession!['id'],
+            orElse: () => _selectedSession!,
+          );
+          _selectedSession!['title'] = matched['title'];
+          _selectedSession!['slot_name'] = matched['slot_name'];
+        }
+      });
+
+      _invalidateOptimizationCaches();
+
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Templates saved and applied to $updatedCount matching class sessions!'),
+            backgroundColor: const Color(0xFF15803D),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Failed to save & apply templates: $e'), backgroundColor: Colors.red),
+        );
+      }
+    }
   }
 
 

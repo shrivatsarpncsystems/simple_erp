@@ -231,7 +231,7 @@ extension _BatchConfigRegistrationTabPart on _BatchControlCenterScreenState {
                       Expanded(
                         child: Text(
                           _levels.isNotEmpty
-                              ? 'Configured Ranks (${_levels.length}): ${_levels.map((l) => "#${l['level_order']} ${l['name']}").join("  ➔  ")}\nThis selected rank becomes the student\'s default rank and automatically carries forward each session.'
+                              ? 'Configured Ranks (${_levels.length}): ${_levels.map((l) => "${l['name']}").join("  ➔  ")}\nThis selected rank becomes the student\'s default rank and automatically carries forward each session.'
                               : 'No progression levels found for this studio. You can configure ranks in Studio Levels.',
                           style: TextStyle(fontSize: 12, color: Colors.amber.shade900, fontWeight: FontWeight.w500),
                         ),

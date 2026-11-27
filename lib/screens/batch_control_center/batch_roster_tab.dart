@@ -566,7 +566,7 @@ extension _BatchRosterTabPart on _BatchControlCenterScreenState {
                             border: Border.all(color: Colors.amber.shade300),
                           ),
                           child: Text(
-                            '#${studentLevel['level_order']} ${studentLevel['name']}',
+                            '${studentLevel['name']}',
                             style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.amber.shade900),
                           ),
                         ),
@@ -615,7 +615,7 @@ extension _BatchRosterTabPart on _BatchControlCenterScreenState {
                                 ..._levels.map((lvl) {
                                   return DropdownMenuItem<String?>(
                                     value: lvl['id'].toString(),
-                                    child: Text('#${lvl['level_order']} ${lvl['name']}', style: const TextStyle(fontSize: 12)),
+                                    child: Text('${lvl['name']}', style: const TextStyle(fontSize: 12)),
                                   );
                                 }),
                               ],
