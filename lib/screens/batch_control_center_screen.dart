@@ -868,7 +868,14 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
   Set<String>? _downloadExcludedSessionIdsInternal;
   Set<String> get _downloadExcludedSessionIds => _downloadExcludedSessionIdsInternal ??= {};
   set _downloadExcludedSessionIds(Set<String> val) => _downloadExcludedSessionIdsInternal = val;
-  int? _downloadSelectedSlotFilter; // null = all slots, 1 = Slot 1, 2 = Slot 2...
+  int? _downloadSelectedSlotFilter; // legacy fallback
+  Set<int>? _downloadSelectedSlotsInternal;
+  Set<int> get _downloadSelectedSlots => _downloadSelectedSlotsInternal ??= {};
+
+  String? _downloadSessionSortModeInternal;
+  String get _downloadSessionSortMode => _downloadSessionSortModeInternal ??= 'date'; // 'date' (By Date) or 'slot' (Group by Session)
+  set _downloadSessionSortMode(String val) => _downloadSessionSortModeInternal = val;
+
   String? _downloadSearchQueryInternal;
   String get _downloadSearchQuery => _downloadSearchQueryInternal ??= '';
   set _downloadSearchQuery(String val) => _downloadSearchQueryInternal = val;
@@ -882,7 +889,6 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
       'rank',
       'joining_date',
       'sessions',
-      'eligible',
       'present',
       'absent',
       'attendance_pct',
@@ -1804,21 +1810,21 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
                       Container(
                         padding: const EdgeInsets.all(10),
                         decoration: BoxDecoration(
-                          color: Colors.red.shade50,
+                          color: const Color(0xFFEFF6FF),
                           borderRadius: BorderRadius.circular(8),
-                          border: Border.all(color: Colors.red.shade300),
+                          border: Border.all(color: const Color(0xFFBFDBFE)),
                         ),
                         child: Row(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Icon(Icons.warning_amber_rounded, size: 18, color: Colors.red.shade900),
+                            const Icon(Icons.info_outline_rounded, size: 18, color: Color(0xFF1E40AF)),
                             const SizedBox(width: 8),
                             Expanded(
                               child: Text(
                                 isBeforeBatchStart
-                                    ? 'Cannot schedule session on ${_formatDate(selectedDate)}. This date is before the batch start date (${_formatDate(batchStart)}). Please choose a date on or after ${_formatDate(batchStart)} or move back the batch start date in "Edit Term".'
-                                    : 'Cannot schedule session on ${_formatDate(selectedDate)}. This date is after the batch end date (${_formatDate(batchEnd)}). Please choose a date on or before ${_formatDate(batchEnd)} or extend the batch end date in "Edit Term".',
-                                style: TextStyle(fontSize: 12, color: Colors.red.shade900, fontWeight: FontWeight.bold, height: 1.3),
+                                    ? 'Note: ${_formatDate(selectedDate)} is before the current batch start date (${_formatDate(batchStart)}). Creating this session will automatically move the batch start date back to ${_formatDate(selectedDate)}.'
+                                    : 'Note: ${_formatDate(selectedDate)} is after the current batch end date (${_formatDate(batchEnd)}). Creating this session will automatically extend the batch end date to ${_formatDate(selectedDate)}.',
+                                style: const TextStyle(fontSize: 12, color: Color(0xFF1E40AF), fontWeight: FontWeight.w600, height: 1.3),
                               ),
                             ),
                           ],
@@ -1826,8 +1832,8 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
                       ),
                     ],
 
-                    // 1-Click All Sessions Generator (when date has 0 sessions, dailyCount > 1, and within batch term)
-                    if (existingOnDate.isEmpty && dailyCount > 1 && !isOutsideBatch) ...[
+                    // 1-Click All Sessions Generator (when date has 0 sessions and dailyCount > 1)
+                    if (existingOnDate.isEmpty && dailyCount > 1) ...[
                       const SizedBox(height: 10),
                       Container(
                         padding: const EdgeInsets.all(10),
@@ -1909,6 +1915,13 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
                                       },
                                     });
                                   }
+                                  if (isBeforeBatchStart) {
+                                    await supabase.from('batches').update({'start_date': fDate}).eq('id', widget.batch['id']);
+                                    widget.batch['start_date'] = fDate;
+                                  } else if (isAfterBatchEnd) {
+                                    await supabase.from('batches').update({'end_date': fDate}).eq('id', widget.batch['id']);
+                                    widget.batch['end_date'] = fDate;
+                                  }
                                   if (ctx.mounted) Navigator.pop(ctx, true);
                                   if (mounted) {
                                     await _fetchBatchData();
@@ -1967,7 +1980,7 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
                           child: OutlinedButton.icon(
                             onPressed: () async {
                               final pickerFirst = batchStart ?? DateTime(2020);
-                              final pickerLast = (batchEnd != null && batchEnd.isAfter(pickerFirst)) ? batchEnd : DateTime(2045);
+                              final pickerLast = batchEnd ?? DateTime(2045);
                               final initial = selectedDate.isBefore(pickerFirst)
                                   ? pickerFirst
                                   : (selectedDate.isAfter(pickerLast) ? pickerLast : selectedDate);
@@ -2082,6 +2095,14 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
                         'slot_name': slotName,
                       },
                     }).select().single();
+
+                    if (isBeforeBatchStart) {
+                      await supabase.from('batches').update({'start_date': formattedDate}).eq('id', widget.batch['id']);
+                      widget.batch['start_date'] = formattedDate;
+                    } else if (isAfterBatchEnd) {
+                      await supabase.from('batches').update({'end_date': formattedDate}).eq('id', widget.batch['id']);
+                      widget.batch['end_date'] = formattedDate;
+                    }
 
                     if (ctx.mounted) Navigator.pop(ctx, true);
                     if (mounted) {

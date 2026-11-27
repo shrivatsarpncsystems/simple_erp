@@ -33,8 +33,11 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
       if (_downloadExcludedDates.contains(dateKey)) return false;
       final sId = s['id']?.toString() ?? '';
       if (_downloadExcludedSessionIds.contains(sId)) return false;
-      if (_downloadSelectedSlotFilter != null) {
-        final slotIdx = (s['slot_index'] as num?)?.toInt() ?? 1;
+      if (_downloadSelectedSlots.isNotEmpty) {
+        final slotIdx = _resolveSessionSlotIndex(s);
+        if (!_downloadSelectedSlots.contains(slotIdx)) return false;
+      } else if (_downloadSelectedSlotFilter != null) {
+        final slotIdx = _resolveSessionSlotIndex(s);
         final templates = _getEffectiveDailySessionTemplates();
         final filterSlot = _downloadSelectedSlotFilter!;
         final filterTmpl = (filterSlot <= templates.length) ? (templates[filterSlot - 1]['name'] ?? '').toString() : '';
@@ -58,14 +61,25 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
       return true;
     }).toList();
 
-    final int excludedSessionsCount = allInRangeSessions.length - filteredSessions.length;
-    final int excludedDatesCount = _downloadExcludedDates.length;
-
     filteredSessions.sort((a, b) {
+      final sa = _resolveSessionSlotIndex(a);
+      final sb = _resolveSessionSlotIndex(b);
       final da = DateTime.tryParse(a['session_date']?.toString() ?? '') ?? DateTime(2000);
       final db = DateTime.tryParse(b['session_date']?.toString() ?? '') ?? DateTime(2000);
-      final cmp = da.compareTo(db);
-      if (cmp != 0) return cmp;
+
+      if (_downloadSessionSortMode == 'slot') {
+        // 1. Group by Session / Slot first (All Slot 1 across all dates, then Slot 2...)
+        if (sa != sb) return sa.compareTo(sb);
+        // 2. Then chronological by Date
+        final dCmp = da.compareTo(db);
+        if (dCmp != 0) return dCmp;
+      } else {
+        // 1. Chronological by Date first (Day 1: Slot 1..6, Day 2: Slot 1..6)
+        final dCmp = da.compareTo(db);
+        if (dCmp != 0) return dCmp;
+        // 2. Then by Slot index within the day
+        if (sa != sb) return sa.compareTo(sb);
+      }
       final ca = DateTime.tryParse(a['created_at']?.toString() ?? '') ?? DateTime(2000);
       final cb = DateTime.tryParse(b['created_at']?.toString() ?? '') ?? DateTime(2000);
       return ca.compareTo(cb);
@@ -150,86 +164,203 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
             if (currentMode == 'attendance' || currentMode == 'combined') ...[
               () {
                 final templates = _getEffectiveDailySessionTemplates();
-                final maxSlots = _dailySessionsCount > templates.length ? _dailySessionsCount : templates.length;
+                int maxSlots = _dailySessionsCount > templates.length ? _dailySessionsCount : templates.length;
+                for (final s in allInRangeSessions) {
+                  final slot = (s['slot_index'] as num?)?.toInt() ?? 1;
+                  if (slot > maxSlots) maxSlots = slot;
+                }
+                for (final s in _sessions) {
+                  final slot = (s['slot_index'] as num?)?.toInt() ?? 1;
+                  if (slot > maxSlots) maxSlots = slot;
+                }
 
                 return Padding(
                   padding: const EdgeInsets.only(top: 14.0),
                   child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
                     decoration: BoxDecoration(
                       color: const Color(0xFFF8FAFC),
                       borderRadius: BorderRadius.circular(10),
                       border: Border.all(color: Colors.blueGrey.shade100),
                     ),
-                    child: SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      child: Row(
-                        children: [
-                          const Icon(Icons.tune_rounded, size: 16, color: Color(0xFF1E40AF)),
-                          const SizedBox(width: 6),
-                          const Text(
-                            'Subject / Slot Filter:',
-                            style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF1E293B)),
-                          ),
-                          const SizedBox(width: 10),
-                          ChoiceChip(
-                            avatar: const Icon(Icons.apps_rounded, size: 14),
-                            label: const Text('All Sessions / Subjects', style: TextStyle(fontSize: 11)),
-                            selected: _downloadSelectedSlotFilter == null,
-                            selectedColor: const Color(0xFF1E40AF),
-                            backgroundColor: Colors.white,
-                            side: BorderSide(color: _downloadSelectedSlotFilter == null ? const Color(0xFF1E40AF) : Colors.grey.shade300),
-                            labelStyle: TextStyle(
-                              color: _downloadSelectedSlotFilter == null ? Colors.white : const Color(0xFF1E40AF),
-                              fontWeight: _downloadSelectedSlotFilter == null ? FontWeight.bold : FontWeight.normal,
-                            ),
-                            onSelected: (val) {
-                              if (val) updateState(() => _downloadSelectedSlotFilter = null);
-                            },
-                          ),
-                          ...List.generate(maxSlots, (i) {
-                            final slotNum = i + 1;
-                            final tmpl = i < templates.length ? templates[i] : null;
-                            final rawName = (tmpl?['name'] ?? '').toString().trim();
-                            final cleanName = rawName
-                                .replaceAll(RegExp(r'#?\(auto\)|#?\{auto\}', caseSensitive: false), '')
-                                .replaceAll(RegExp(r'#?\(subject_auto\)|#?\{subject_auto\}', caseSensitive: false), '')
-                                .replaceAll(RegExp(r'#?\(subject_count\)|#?\{subject_count\}', caseSensitive: false), '')
-                                .replaceAll(RegExp(r'#?\(sub_auto\)|#?\{sub_auto\}', caseSensitive: false), '')
-                                .replaceAll(RegExp(r'\(day[^)]*\)|\{day[^}]*\}', caseSensitive: false), '')
-                                .replaceAll(RegExp(r'\(slot[^)]*\)|\{slot[^}]*\}', caseSensitive: false), '')
-                                .replaceAll('#', '')
-                                .trim();
-                            final chipLabel = cleanName.isNotEmpty ? 'Slot $slotNum: $cleanName' : 'Slot #$slotNum';
-                            final isSel = _downloadSelectedSlotFilter == slotNum;
-
-                            return Padding(
-                              padding: const EdgeInsets.only(left: 6.0),
-                              child: ChoiceChip(
-                                label: Text(chipLabel, style: const TextStyle(fontSize: 11)),
-                                selected: isSel,
-                                selectedColor: const Color(0xFF1E40AF),
-                                backgroundColor: Colors.white,
-                                side: BorderSide(color: isSel ? const Color(0xFF1E40AF) : Colors.grey.shade300),
-                                labelStyle: TextStyle(
-                                  color: isSel ? Colors.white : const Color(0xFF1E40AF),
-                                  fontWeight: isSel ? FontWeight.bold : FontWeight.normal,
-                                ),
-                                onSelected: (val) {
-                                  updateState(() => _downloadSelectedSlotFilter = val ? slotNum : null);
-                                },
-                              ),
-                            );
-                          }),
-                          if (maxSlots == 1) ...[
-                            const SizedBox(width: 12),
+                    child: Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        const Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(Icons.tune_rounded, size: 16, color: Color(0xFF1E40AF)),
+                            SizedBox(width: 6),
                             Text(
-                              '(Single session daily. To add subjects like Science & Maths, set Sessions Per Day in "Configure Attendance")',
-                              style: TextStyle(fontSize: 10.5, color: Colors.blueGrey.shade600, fontStyle: FontStyle.italic),
+                              'Subject / Slot Filter:',
+                              style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF1E293B)),
                             ),
                           ],
-                        ],
-                      ),
+                        ),
+                        FilterChip(
+                          avatar: const Icon(Icons.apps_rounded, size: 14),
+                          label: Text(
+                            _downloadSelectedSlots.isEmpty ? 'All Sessions ($maxSlots Slots)' : 'All Sessions',
+                            style: const TextStyle(fontSize: 11),
+                          ),
+                          selected: _downloadSelectedSlots.isEmpty,
+                          selectedColor: const Color(0xFF1E40AF),
+                          backgroundColor: Colors.white,
+                          side: BorderSide(color: _downloadSelectedSlots.isEmpty ? const Color(0xFF1E40AF) : Colors.grey.shade300),
+                          labelStyle: TextStyle(
+                            color: _downloadSelectedSlots.isEmpty ? Colors.white : const Color(0xFF1E40AF),
+                            fontWeight: _downloadSelectedSlots.isEmpty ? FontWeight.bold : FontWeight.normal,
+                          ),
+                          onSelected: (val) {
+                            if (val) updateState(() => _downloadSelectedSlots.clear());
+                          },
+                        ),
+                        ...List.generate(maxSlots, (i) {
+                          final slotNum = i + 1;
+                          final tmpl = i < templates.length ? templates[i] : null;
+                          String rawName = (tmpl?['name'] ?? '').toString().trim();
+                          if (rawName.isEmpty) {
+                            for (final s in allInRangeSessions) {
+                              if (((s['slot_index'] as num?)?.toInt() ?? 1) == slotNum) {
+                                final sName = (s['slot_name'] ?? s['title'] ?? '').toString().trim();
+                                if (sName.isNotEmpty) {
+                                  rawName = sName;
+                                  break;
+                                }
+                              }
+                            }
+                          }
+                          final cleanName = rawName
+                              .replaceAll(RegExp(r'#?\(auto\)|#?\{auto\}', caseSensitive: false), '')
+                              .replaceAll(RegExp(r'#?\(subject_auto\)|#?\{subject_auto\}', caseSensitive: false), '')
+                              .replaceAll(RegExp(r'#?\(subject_count\)|#?\{subject_count\}', caseSensitive: false), '')
+                              .replaceAll(RegExp(r'#?\(sub_auto\)|#?\{sub_auto\}', caseSensitive: false), '')
+                              .replaceAll(RegExp(r'\(day[^)]*\)|\{day[^}]*\}', caseSensitive: false), '')
+                              .replaceAll(RegExp(r'\(slot[^)]*\)|\{slot[^}]*\}', caseSensitive: false), '')
+                              .replaceAll('#', '')
+                              .trim();
+                          final chipLabel = cleanName.isNotEmpty ? 'Slot $slotNum: $cleanName' : 'Slot #$slotNum';
+                          final isSel = _downloadSelectedSlots.contains(slotNum);
+
+                          return FilterChip(
+                            label: Text(chipLabel, style: const TextStyle(fontSize: 11)),
+                            selected: isSel,
+                            selectedColor: const Color(0xFF1E40AF),
+                            backgroundColor: Colors.white,
+                            side: BorderSide(color: isSel ? const Color(0xFF1E40AF) : Colors.grey.shade300),
+                            labelStyle: TextStyle(
+                              color: isSel ? Colors.white : const Color(0xFF1E40AF),
+                              fontWeight: isSel ? FontWeight.bold : FontWeight.normal,
+                            ),
+                            onSelected: (val) {
+                              updateState(() {
+                                if (val) {
+                                  _downloadSelectedSlots.add(slotNum);
+                                } else {
+                                  _downloadSelectedSlots.remove(slotNum);
+                                }
+                              });
+                            },
+                          );
+                        }),
+                        Container(
+                          padding: const EdgeInsets.all(3),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFF1F5F9),
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: Colors.blueGrey.shade200),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              InkWell(
+                                onTap: () {
+                                  if (_downloadSessionSortMode != 'date') {
+                                    updateState(() => _downloadSessionSortMode = 'date');
+                                  }
+                                },
+                                borderRadius: BorderRadius.circular(8),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                  decoration: BoxDecoration(
+                                    color: _downloadSessionSortMode == 'date'
+                                        ? const Color(0xFF1E40AF)
+                                        : Colors.transparent,
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        Icons.calendar_month_rounded,
+                                        size: 14,
+                                        color: _downloadSessionSortMode == 'date'
+                                            ? Colors.white
+                                            : Colors.blueGrey.shade700,
+                                      ),
+                                      const SizedBox(width: 5),
+                                      Text(
+                                        'By Date (S1, S2 → S1, S2)',
+                                        style: TextStyle(
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.bold,
+                                          color: _downloadSessionSortMode == 'date'
+                                              ? Colors.white
+                                              : Colors.blueGrey.shade800,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 4),
+                              InkWell(
+                                onTap: () {
+                                  if (_downloadSessionSortMode != 'slot') {
+                                    updateState(() => _downloadSessionSortMode = 'slot');
+                                  }
+                                },
+                                borderRadius: BorderRadius.circular(8),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                  decoration: BoxDecoration(
+                                    color: _downloadSessionSortMode == 'slot'
+                                        ? const Color(0xFF0F766E)
+                                        : Colors.transparent,
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        Icons.view_agenda_rounded,
+                                        size: 14,
+                                        color: _downloadSessionSortMode == 'slot'
+                                            ? Colors.white
+                                            : Colors.blueGrey.shade700,
+                                      ),
+                                      const SizedBox(width: 5),
+                                      Text(
+                                        'Group by Session (S1, S1 → S2, S2)',
+                                        style: TextStyle(
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.bold,
+                                          color: _downloadSessionSortMode == 'slot'
+                                              ? Colors.white
+                                              : Colors.blueGrey.shade800,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
                     ),
                   ),
                 );
@@ -295,6 +426,7 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
                       _buildExportActionButtons(
                         sessions: filteredSessions,
                         months: filteredMonths,
+                        students: displayStudents,
                         startRange: startRange,
                         endRange: endRange,
                         customAttrs: customAttrs,
@@ -313,6 +445,7 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
                       child: _buildExportActionButtons(
                         sessions: filteredSessions,
                         months: filteredMonths,
+                        students: displayStudents,
                         startRange: startRange,
                         endRange: endRange,
                         customAttrs: customAttrs,
@@ -346,9 +479,7 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
                         color: Colors.white,
                         borderRadius: BorderRadius.circular(12),
                         border: Border.all(
-                          color: (excludedSessionsCount > 0 || excludedDatesCount > 0)
-                              ? Colors.amber.shade400
-                              : const Color(0xFF93C5FD),
+                          color: const Color(0xFF93C5FD),
                           width: 1.5,
                         ),
                         boxShadow: [
@@ -426,35 +557,27 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
                           final statusBadge = Container(
                             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                             decoration: BoxDecoration(
-                              color: excludedSessionsCount > 0
-                                  ? Colors.amber.shade50
-                                  : const Color(0xFFEFF6FF),
+                              color: const Color(0xFFEFF6FF),
                               borderRadius: BorderRadius.circular(8),
                               border: Border.all(
-                                color: excludedSessionsCount > 0
-                                    ? Colors.amber.shade300
-                                    : const Color(0xFFBFDBFE),
+                                color: const Color(0xFFBFDBFE),
                               ),
                             ),
                             child: Row(
                               mainAxisSize: MainAxisSize.min,
                               children: [
-                                Icon(
-                                  excludedSessionsCount > 0
-                                      ? Icons.filter_alt_rounded
-                                      : Icons.calendar_month_rounded,
+                                const Icon(
+                                  Icons.calendar_month_rounded,
                                   size: 15,
-                                  color: excludedSessionsCount > 0 ? Colors.amber.shade900 : const Color(0xFF1E40AF),
+                                  color: Color(0xFF1E40AF),
                                 ),
                                 const SizedBox(width: 6),
                                 Text(
-                                  excludedSessionsCount > 0
-                                      ? '${filteredSessions.length} Selected ($excludedSessionsCount Omitted)'
-                                      : '${filteredSessions.length} Sessions Included',
-                                  style: TextStyle(
+                                  '${filteredSessions.length} Sessions Included',
+                                  style: const TextStyle(
                                     fontSize: 12,
                                     fontWeight: FontWeight.bold,
-                                    color: excludedSessionsCount > 0 ? Colors.amber.shade900 : const Color(0xFF1E40AF),
+                                    color: Color(0xFF1E40AF),
                                   ),
                                 ),
                               ],
@@ -497,24 +620,6 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
                       ),
                     ),
                   ),
-                  if (excludedSessionsCount > 0 || excludedDatesCount > 0) ...[
-                    const SizedBox(height: 10),
-                    ActionChip(
-                      avatar: const Icon(Icons.refresh_rounded, size: 14, color: Color(0xFFB45309)),
-                      label: Text(
-                        'Restore ${excludedSessionsCount > 0 ? "$excludedSessionsCount Omitted Sessions" : "$excludedDatesCount Omitted Days"}',
-                        style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFFB45309)),
-                      ),
-                      backgroundColor: Colors.amber.shade50,
-                      side: BorderSide(color: Colors.amber.shade300),
-                      onPressed: () {
-                        updateState(() {
-                          _downloadExcludedDates.clear();
-                          _downloadExcludedSessionIds.clear();
-                        });
-                      },
-                    ),
-                  ],
                   const SizedBox(height: 14),
                   const Divider(height: 1),
                   const SizedBox(height: 10),
@@ -714,8 +819,10 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
     required DateTime startRange,
     required DateTime endRange,
     required List<Map<String, dynamic>> customAttrs,
+    List<Map<String, dynamic>>? students,
     bool isCompact = false,
   }) {
+    final exportStudents = students ?? _students;
     return Wrap(
       spacing: 8,
       runSpacing: 8,
@@ -733,7 +840,7 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
           onPressed: () => _exportReportCsv(
             sessions: sessions,
             months: months,
-            students: _students,
+            students: exportStudents,
             startRange: startRange,
             endRange: endRange,
             customAttrs: customAttrs,
@@ -752,7 +859,7 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
           onPressed: () => _exportReportExcel(
             sessions: sessions,
             months: months,
-            students: _students,
+            students: exportStudents,
             startRange: startRange,
             endRange: endRange,
             customAttrs: customAttrs,
@@ -770,7 +877,7 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
           onPressed: () => _exportReportPdf(
             sessions: sessions,
             months: months,
-            students: _students,
+            students: exportStudents,
             startRange: startRange,
             endRange: endRange,
             customAttrs: customAttrs,
@@ -788,7 +895,7 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
           onPressed: () => _exportReportCsv(
             sessions: sessions,
             months: months,
-            students: _students,
+            students: exportStudents,
             startRange: startRange,
             endRange: endRange,
             customAttrs: customAttrs,
@@ -821,13 +928,19 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
 
     String dateSpanText = '';
     if (chunkSessions.isNotEmpty) {
-      final fStr = chunkSessions.first['session_date']?.toString();
-      final lStr = chunkSessions.last['session_date']?.toString();
-      final fDate = fStr != null ? DateTime.tryParse(fStr) : null;
-      final lDate = lStr != null ? DateTime.tryParse(lStr) : null;
-      final fLabel = fDate != null ? '${fDate.day} ${kMonthsShort[fDate.month - 1]} ${fDate.year}' : (fStr ?? '');
-      final lLabel = lDate != null ? '${lDate.day} ${kMonthsShort[lDate.month - 1]} ${lDate.year}' : (lStr ?? '');
-      dateSpanText = fLabel == lLabel ? fLabel : '$fLabel ➔ $lLabel';
+      if (_downloadSessionSortMode == 'slot') {
+        final fSlot = _getSessionDisplayLabel(chunkSessions.first);
+        final lSlot = _getSessionDisplayLabel(chunkSessions.last);
+        dateSpanText = fSlot == lSlot ? fSlot : '$fSlot ➔ $lSlot';
+      } else {
+        final fStr = chunkSessions.first['session_date']?.toString();
+        final lStr = chunkSessions.last['session_date']?.toString();
+        final fDate = fStr != null ? DateTime.tryParse(fStr) : null;
+        final lDate = lStr != null ? DateTime.tryParse(lStr) : null;
+        final fLabel = fDate != null ? '${fDate.day} ${kMonthsShort[fDate.month - 1]} ${fDate.year}' : (fStr ?? '');
+        final lLabel = lDate != null ? '${lDate.day} ${kMonthsShort[lDate.month - 1]} ${lDate.year}' : (lStr ?? '');
+        dateSpanText = fLabel == lLabel ? fLabel : '$fLabel ➔ $lLabel';
+      }
     }
 
     final chunkScrollController = _downloadChunkHorizontalControllers.putIfAbsent(
@@ -894,7 +1007,7 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
                         const Icon(Icons.date_range_rounded, size: 13, color: Color(0xFF1E40AF)),
                         const SizedBox(width: 4),
                         Text(
-                          '${chunkSessions.length} Date Columns',
+                          '${chunkSessions.length} ${_downloadSessionSortMode == "slot" ? "Session" : "Date"} Columns',
                           style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.blue.shade900),
                         ),
                       ],
@@ -921,6 +1034,7 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
                   child: ConstrainedBox(
                     constraints: const BoxConstraints(minWidth: 800),
                     child: DataTable(
+                      key: ValueKey('attendance_table_${_downloadSessionSortMode}_${chunkIndex}_${chunkSessions.map((s) => s["id"]).join("-")}'),
                       headingRowColor: WidgetStateProperty.all(const Color(0xFFF1F5F9)),
                       dataRowMinHeight: 48,
                       dataRowMaxHeight: 58,
@@ -1314,6 +1428,50 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
   }
 
   // ==========================================
+  // HELPER: RESOLVE SESSION SLOT INDEX & DISPLAY LABEL
+  // ==========================================
+  int _resolveSessionSlotIndex(Map<String, dynamic> s) {
+    final raw = (s['slot_index'] as num?)?.toInt();
+    if (raw != null && raw > 0) return raw;
+    final templates = _getEffectiveDailySessionTemplates();
+    final sName = (s['slot_name'] ?? s['title'] ?? '').toString().toLowerCase();
+    for (int i = 0; i < templates.length; i++) {
+      final tmpl = templates[i];
+      final tName = (tmpl['name'] ?? '').toString().toLowerCase();
+      final cleanT = tName
+          .replaceAll(RegExp(r'#?\(auto\)|#?\{auto\}', caseSensitive: false), '')
+          .replaceAll(RegExp(r'#?\(subject_auto\)|#?\{subject_auto\}', caseSensitive: false), '')
+          .replaceAll(RegExp(r'#?\(subject_count\)|#?\{subject_count\}', caseSensitive: false), '')
+          .replaceAll(RegExp(r'#?\(sub_auto\)|#?\{sub_auto\}', caseSensitive: false), '')
+          .replaceAll(RegExp(r'\(day[^)]*\)|\{day[^}]*\}', caseSensitive: false), '')
+          .replaceAll(RegExp(r'\(slot[^)]*\)|\{slot[^}]*\}', caseSensitive: false), '')
+          .replaceAll('#', '')
+          .trim();
+      if (cleanT.isNotEmpty && sName.contains(cleanT)) {
+        return i + 1;
+      }
+    }
+    return 1;
+  }
+
+  String _getSessionDisplayLabel(Map<String, dynamic> sess) {
+    final slotIdx = _resolveSessionSlotIndex(sess);
+    final slotName = (sess['slot_name'] ?? sess['title'] ?? '').toString().trim();
+    final cleanName = slotName
+        .replaceAll(RegExp(r'#?\(auto\)|#?\{auto\}', caseSensitive: false), '')
+        .replaceAll(RegExp(r'#?\(subject_auto\)|#?\{subject_auto\}', caseSensitive: false), '')
+        .replaceAll(RegExp(r'#?\(subject_count\)|#?\{subject_count\}', caseSensitive: false), '')
+        .replaceAll(RegExp(r'#?\(sub_auto\)|#?\{sub_auto\}', caseSensitive: false), '')
+        .replaceAll(RegExp(r'\(day[^)]*\)|\{day[^}]*\}', caseSensitive: false), '')
+        .replaceAll(RegExp(r'\(slot[^)]*\)|\{slot[^}]*\}', caseSensitive: false), '')
+        .trim();
+    if (cleanName.isNotEmpty && !cleanName.toLowerCase().startsWith('session #') && cleanName.toLowerCase() != 'session') {
+      return cleanName;
+    }
+    return 'Slot $slotIdx';
+  }
+
+  // ==========================================
   // DYNAMIC DATA TABLE COLUMNS & ROWS
   // ==========================================
   List<DataColumn> _buildDataTableColumns(
@@ -1370,42 +1528,39 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
     // 3. Date-wise Attendance Sessions (Attendance or Combined mode)
     if (reportMode == 'attendance' || reportMode == 'combined') {
       if (_downloadSelectedColumns.contains('sessions')) {
+        final isSlotMode = _downloadSessionSortMode == 'slot';
+
         for (final sess in filteredSessions) {
           final sDateStr = sess['session_date']?.toString();
           final sDate = sDateStr != null ? DateTime.tryParse(sDateStr) : null;
-          final headerTitle = sDate != null ? '${sDate.day} ${kMonthsShort[sDate.month - 1]}' : (sDateStr ?? '-');
+          final dateLabel = sDate != null ? '${sDate.day} ${kMonthsShort[sDate.month - 1]}' : (sDateStr ?? '-');
+          final sessLabel = _getSessionDisplayLabel(sess);
+          final slotIdx = _resolveSessionSlotIndex(sess);
           final sessTitle = (sess['title'] ?? 'Session').toString();
-          final slotIdx = (sess['slot_index'] as num?)?.toInt() ?? 1;
-          final slotName = (sess['slot_name'] ?? '').toString().trim();
-          final cleanSlotName = (slotName.isNotEmpty ? slotName : sessTitle)
-              .replaceAll(RegExp(r'#?\(auto\)|#?\{auto\}', caseSensitive: false), '')
-              .replaceAll(RegExp(r'#?\(subject_auto\)|#?\{subject_auto\}', caseSensitive: false), '')
-              .replaceAll(RegExp(r'\(day[^)]*\)|\{day[^}]*\}', caseSensitive: false), '')
-              .trim();
 
-          final hasSlot = slotIdx > 1 || (cleanSlotName.isNotEmpty && !cleanSlotName.toLowerCase().startsWith('session #'));
-          final slotLabel = cleanSlotName.isNotEmpty ? cleanSlotName : 'S$slotIdx';
+          final primaryTitle = isSlotMode ? sessLabel : dateLabel;
+          final secondaryTitle = isSlotMode ? dateLabel : sessLabel;
+          final primaryColor = isSlotMode ? const Color(0xFF0F766E) : const Color(0xFF1E40AF);
+          final secondaryColor = isSlotMode ? const Color(0xFF1E40AF) : const Color(0xFF0F766E);
 
           cols.add(
             DataColumn(
               label: Tooltip(
-                message: '$sessTitle\nSlot #$slotIdx${slotName.isNotEmpty ? " ($slotName)" : ""}\nDate: $sDateStr',
+                message: '$sessTitle\nSlot #$slotIdx\nDate: $sDateStr\nOrder: ${isSlotMode ? "Grouped by Session" : "By Date"}',
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Text(
-                      headerTitle,
-                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: Color(0xFF1E40AF)),
+                      primaryTitle,
+                      style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: primaryColor),
                     ),
-                    if (hasSlot) ...[
-                      const SizedBox(height: 1),
-                      Text(
-                        slotLabel,
-                        style: const TextStyle(fontSize: 9, fontWeight: FontWeight.bold, color: Color(0xFF0F766E)),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ],
+                    const SizedBox(height: 1),
+                    Text(
+                      secondaryTitle,
+                      style: TextStyle(fontSize: 10, fontWeight: FontWeight.w600, color: secondaryColor),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
                   ],
                 ),
               ),
@@ -1415,9 +1570,6 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
       }
 
       // Summary attendance columns
-      if (_downloadSelectedColumns.contains('eligible')) {
-        cols.add(const DataColumn(label: Text('Eligible', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12))));
-      }
       if (_downloadSelectedColumns.contains('present')) {
         cols.add(const DataColumn(label: Text('Present', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: Colors.green))));
       }
@@ -1756,7 +1908,6 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
     // Attendance columns
     if (reportMode == 'attendance' || reportMode == 'combined') {
       if (_downloadSelectedColumns.contains('sessions')) cells.addAll(sessionCells);
-      if (_downloadSelectedColumns.contains('eligible')) cells.add(DataCell(Text('$eligibleCount', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12))));
       if (_downloadSelectedColumns.contains('present')) cells.add(DataCell(Text('$presentCount', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: Colors.green))));
       if (_downloadSelectedColumns.contains('absent')) cells.add(DataCell(Text('$absentCount', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: Colors.red))));
       if (_downloadSelectedColumns.contains('attendance_pct')) {
@@ -2038,7 +2189,6 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
                           ),
                         ),
                       ],
-                      CheckboxListTile(dense: true, title: const Text('Eligible Classes Count'), value: tempCols.contains('eligible'), onChanged: (_) => toggle('eligible')),
                       CheckboxListTile(dense: true, title: const Text('Total Present Count'), value: tempCols.contains('present'), onChanged: (_) => toggle('present')),
                       CheckboxListTile(dense: true, title: const Text('Total Absent Count'), value: tempCols.contains('absent'), onChanged: (_) => toggle('absent')),
                       CheckboxListTile(dense: true, title: const Text('Attendance Percentage (%)'), value: tempCols.contains('attendance_pct'), onChanged: (_) => toggle('attendance_pct')),
@@ -2096,7 +2246,6 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
                       'rank',
                       'joining_date',
                       'sessions',
-                      'eligible',
                       'present',
                       'absent',
                       'attendance_pct',
@@ -2125,7 +2274,6 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
                       'joining_date',
                       'plan_name',
                       'sessions',
-                      'eligible',
                       'present',
                       'absent',
                       'attendance_pct',
@@ -2274,18 +2422,16 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
 
       if (reportMode == 'attendance' || reportMode == 'combined') {
         if (_downloadSelectedColumns.contains('sessions')) {
+          final isSlotMode = _downloadSessionSortMode == 'slot';
           for (final s in chunkSessions) {
             final sDateStr = s['session_date']?.toString();
             final sDate = sDateStr != null ? DateTime.tryParse(sDateStr) : null;
-            final label = sDate != null ? '${sDate.day} ${kMonthsShort[sDate.month - 1]}' : (sDateStr ?? '-');
-            final slotIdx = (s['slot_index'] as num?)?.toInt() ?? 1;
-            final slotName = (s['slot_name'] ?? s['title'] ?? '').toString().trim();
-            final hasCustomName = slotName.isNotEmpty && !slotName.toLowerCase().startsWith('session #');
-            final tag = hasCustomName ? ' ($slotName)' : (slotIdx > 1 ? ' (Slot $slotIdx)' : '');
-            headers.add('"$label$tag"');
+            final dateLabel = sDate != null ? '${sDate.day} ${kMonthsShort[sDate.month - 1]}' : (sDateStr ?? '-');
+            final sessLabel = _getSessionDisplayLabel(s);
+            final tag = isSlotMode ? '$sessLabel ($dateLabel)' : '$dateLabel ($sessLabel)';
+            headers.add('"$tag"');
           }
         }
-        if (_downloadSelectedColumns.contains('eligible')) headers.add('"Eligible Classes"');
         if (_downloadSelectedColumns.contains('present')) headers.add('"Present"');
         if (_downloadSelectedColumns.contains('absent')) headers.add('"Absent"');
         if (_downloadSelectedColumns.contains('attendance_pct')) headers.add('"Attendance %"');
@@ -2403,7 +2549,6 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
 
         if (reportMode == 'attendance' || reportMode == 'combined') {
           if (_downloadSelectedColumns.contains('sessions')) row.addAll(sessionCells);
-          if (_downloadSelectedColumns.contains('eligible')) row.add(eligibleCount);
           if (_downloadSelectedColumns.contains('present')) row.add(presentCount);
           if (_downloadSelectedColumns.contains('absent')) row.add(absentCount);
           if (_downloadSelectedColumns.contains('attendance_pct')) row.add('"$pctStr"');
@@ -2565,18 +2710,16 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
 
       if (reportMode == 'attendance' || reportMode == 'combined') {
         if (_downloadSelectedColumns.contains('sessions')) {
+          final isSlotMode = _downloadSessionSortMode == 'slot';
           for (final s in chunkSessions) {
             final sDateStr = s['session_date']?.toString();
             final sDate = sDateStr != null ? DateTime.tryParse(sDateStr) : null;
-            final label = sDate != null ? '${sDate.day} ${kMonthsShort[sDate.month - 1]}' : (sDateStr ?? '-');
-            final slotIdx = (s['slot_index'] as num?)?.toInt() ?? 1;
-            final slotName = (s['slot_name'] ?? s['title'] ?? '').toString().trim();
-            final hasCustomName = slotName.isNotEmpty && !slotName.toLowerCase().startsWith('session #');
-            final tag = hasCustomName ? ' ($slotName)' : (slotIdx > 1 ? ' (Slot $slotIdx)' : '');
-            headers.add(xl.TextCellValue('$label$tag'));
+            final dateLabel = sDate != null ? '${sDate.day} ${kMonthsShort[sDate.month - 1]}' : (sDateStr ?? '-');
+            final sessLabel = _getSessionDisplayLabel(s);
+            final tag = isSlotMode ? '$sessLabel ($dateLabel)' : '$dateLabel ($sessLabel)';
+            headers.add(xl.TextCellValue(tag));
           }
         }
-        if (_downloadSelectedColumns.contains('eligible')) headers.add(xl.TextCellValue('Eligible Classes'));
         if (_downloadSelectedColumns.contains('present')) headers.add(xl.TextCellValue('Present'));
         if (_downloadSelectedColumns.contains('absent')) headers.add(xl.TextCellValue('Absent'));
         if (_downloadSelectedColumns.contains('attendance_pct')) headers.add(xl.TextCellValue('Attendance %'));
@@ -2692,7 +2835,6 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
 
         if (reportMode == 'attendance' || reportMode == 'combined') {
           if (_downloadSelectedColumns.contains('sessions')) row.addAll(sessionCells);
-          if (_downloadSelectedColumns.contains('eligible')) row.add(xl.IntCellValue(eligibleCount));
           if (_downloadSelectedColumns.contains('present')) row.add(xl.IntCellValue(presentCount));
           if (_downloadSelectedColumns.contains('absent')) row.add(xl.IntCellValue(absentCount));
           if (_downloadSelectedColumns.contains('attendance_pct')) row.add(xl.TextCellValue(pctStr));
@@ -2830,18 +2972,16 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
 
       if (reportMode == 'attendance' || reportMode == 'combined') {
         if (_downloadSelectedColumns.contains('sessions')) {
+          final isSlotMode = _downloadSessionSortMode == 'slot';
           for (final s in chunkSessions) {
             final sDateStr = s['session_date']?.toString();
             final sDate = sDateStr != null ? DateTime.tryParse(sDateStr) : null;
             final dLabel = sDate != null ? '${sDate.day}/${sDate.month}' : (sDateStr ?? '-');
-            final slotIdx = (s['slot_index'] as num?)?.toInt() ?? 1;
-            final slotName = (s['slot_name'] ?? s['title'] ?? '').toString().trim();
-            final hasCustomName = slotName.isNotEmpty && !slotName.toLowerCase().startsWith('session #');
-            final tag = hasCustomName ? ' ($slotName)' : (slotIdx > 1 ? ' (S$slotIdx)' : '');
-            headers.add('$dLabel$tag');
+            final sessLabel = _getSessionDisplayLabel(s);
+            final tag = isSlotMode ? '$sessLabel ($dLabel)' : '$dLabel ($sessLabel)';
+            headers.add(tag);
           }
         }
-        if (_downloadSelectedColumns.contains('eligible')) headers.add('Eligible');
         if (_downloadSelectedColumns.contains('present')) headers.add('Present');
         if (_downloadSelectedColumns.contains('absent')) headers.add('Absent');
         if (_downloadSelectedColumns.contains('attendance_pct')) headers.add('Att. %');
@@ -2946,7 +3086,6 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
 
         if (reportMode == 'attendance' || reportMode == 'combined') {
           if (_downloadSelectedColumns.contains('sessions')) row.addAll(sessionCells);
-          if (_downloadSelectedColumns.contains('eligible')) row.add('$eligibleCount');
           if (_downloadSelectedColumns.contains('present')) row.add('$presentCount');
           if (_downloadSelectedColumns.contains('absent')) row.add('$absentCount');
           if (_downloadSelectedColumns.contains('attendance_pct')) row.add(pctStr);
@@ -3039,7 +3178,6 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
       'joining_date': 'Joining Date',
       'plan_name': 'Plan Name',
       'sessions': 'Sessions',
-      'eligible': 'Eligible',
       'present': 'Present',
       'absent': 'Absent',
       'attendance_pct': 'Attendance %',

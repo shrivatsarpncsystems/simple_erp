@@ -20,6 +20,15 @@ extension _BatchPaymentsTabPart on _BatchControlCenterScreenState {
     ];
   }
 
+  DateTime? _getBatchStartDate() {
+    final startStr = widget.batch['start_date']?.toString() ?? widget.batch['term_start_date']?.toString();
+    if (startStr != null && startStr.isNotEmpty) {
+      final dt = DateTime.tryParse(startStr);
+      if (dt != null) return DateTime(dt.year, dt.month, dt.day);
+    }
+    return null;
+  }
+
   DateTime? _getBatchEndDate() {
     final endStr = widget.batch['end_date']?.toString();
     if (endStr != null && endStr.isNotEmpty) {

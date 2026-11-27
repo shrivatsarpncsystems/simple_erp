@@ -443,11 +443,17 @@ extension _BatchConfigAttendanceTabPart on _BatchControlCenterScreenState {
             };
           });
         } else if (val == 'custom') {
-          final startDt = DateTime.tryParse(startDateStr ?? '') ?? DateTime.now();
-          final endDt = DateTime.tryParse(endDateStr ?? '') ?? DateTime.now().add(const Duration(days: 3));
+          final batchStart = _getBatchStartDate();
+          final effectiveFirst = batchStart ?? DateTime(2020);
+
+          DateTime startDt = DateTime.tryParse(startDateStr ?? '') ?? (batchStart ?? DateTime.now());
+          DateTime endDt = DateTime.tryParse(endDateStr ?? '') ?? (batchStart != null ? batchStart.add(const Duration(days: 3)) : DateTime.now().add(const Duration(days: 3)));
+          if (startDt.isBefore(effectiveFirst)) startDt = effectiveFirst;
+          if (endDt.isBefore(effectiveFirst)) endDt = effectiveFirst;
+
           final picked = await showDateRangePicker(
             context: context,
-            firstDate: DateTime(2020),
+            firstDate: effectiveFirst,
             lastDate: DateTime(2035),
             initialDateRange: DateTimeRange(
               start: startDt.isBefore(endDt) ? startDt : endDt,

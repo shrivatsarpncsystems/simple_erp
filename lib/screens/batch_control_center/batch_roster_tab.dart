@@ -460,6 +460,23 @@ extension _BatchRosterTabPart on _BatchControlCenterScreenState {
                         runSpacing: 4,
                         children: [
                           _buildTeacherSubjectBadge(t),
+                          () {
+                            final rawJoin = (t['joining_date'] ?? t['created_at'])?.toString();
+                            final parsedJoin = rawJoin != null ? DateTime.tryParse(rawJoin) : null;
+                            if (parsedJoin == null) return const SizedBox.shrink();
+                            return Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFEFF6FF),
+                                borderRadius: BorderRadius.circular(4),
+                                border: Border.all(color: const Color(0xFFBFDBFE)),
+                              ),
+                              child: Text(
+                                'Joined: ${_formatDate(DateTime(parsedJoin.year, parsedJoin.month, parsedJoin.day))}',
+                                style: const TextStyle(fontSize: 11, color: Color(0xFF1E40AF), fontWeight: FontWeight.w600),
+                              ),
+                            );
+                          }(),
                           Container(
                             padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                             decoration: BoxDecoration(
@@ -719,6 +736,7 @@ extension _BatchRosterTabPart on _BatchControlCenterScreenState {
     final customData = <String, dynamic>{};
 
     final batchPlans = _getBatchPlans();
+    final batchStart = _getBatchStartDate();
     final batchEnd = _getBatchEndDate();
     final currencySymbol = _batchCurrencySymbol;
 
@@ -734,7 +752,8 @@ extension _BatchRosterTabPart on _BatchControlCenterScreenState {
     final regDaysCtrl = TextEditingController(text: (defaultPlan['days'] ?? 0).toString());
     final regTotalAmountCtrl = TextEditingController(text: (defaultPlan['amount'] ?? 2000).toString());
     final regPaidAmountCtrl = TextEditingController(text: (defaultPlan['amount'] ?? 2000).toString());
-    DateTime regStartDate = DateTime.now();
+    DateTime studentJoiningDate = (batchStart != null && DateTime.now().isBefore(batchStart)) ? batchStart : DateTime.now();
+    DateTime regStartDate = (batchStart != null && DateTime.now().isBefore(batchStart)) ? batchStart : DateTime.now();
     String regStatus = 'paid'; // 'paid', 'pending', 'unpaid'
     DateTime? regPromisedDate;
     String regPaymentMethod = 'UPI';
@@ -897,23 +916,7 @@ extension _BatchRosterTabPart on _BatchControlCenterScreenState {
                             ..._levels.map((lvl) {
                               return DropdownMenuItem<String?>(
                                 value: lvl['id'].toString(),
-                                child: Row(
-                                  children: [
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                      decoration: BoxDecoration(
-                                        color: Colors.amber.shade100,
-                                        borderRadius: BorderRadius.circular(4),
-                                      ),
-                                      child: Text(
-                                        '#${lvl['level_order']}',
-                                        style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.amber.shade900),
-                                      ),
-                                    ),
-                                    const SizedBox(width: 8),
-                                    Text(lvl['name'] ?? '', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-                                  ],
-                                ),
+                                child: Text(lvl['name'] ?? '', style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
                               );
                             }),
                           ],
@@ -972,6 +975,41 @@ extension _BatchRosterTabPart on _BatchControlCenterScreenState {
                       ),
                     );
                   }),
+
+                  // 📅 STUDENT JOINING DATE (Restricted to batch start date)
+                  const SizedBox(height: 14),
+                  InkWell(
+                    onTap: () async {
+                      final effectiveFirst = batchStart ?? DateTime(2020);
+                      final safeInit = studentJoiningDate.isBefore(effectiveFirst)
+                          ? effectiveFirst
+                          : (studentJoiningDate.isAfter(DateTime(2035)) ? DateTime(2035) : studentJoiningDate);
+                      final picked = await showDatePicker(
+                        context: ctx,
+                        initialDate: safeInit,
+                        firstDate: effectiveFirst,
+                        lastDate: DateTime(2035),
+                      );
+                      if (picked != null) {
+                        setDialogState(() {
+                          studentJoiningDate = picked;
+                        });
+                      }
+                    },
+                    borderRadius: BorderRadius.circular(8),
+                    child: InputDecorator(
+                      decoration: const InputDecoration(
+                        labelText: 'Joining Date',
+                        helperText: 'Date student joined the batch (cannot be before batch start date).',
+                        border: OutlineInputBorder(),
+                        prefixIcon: Icon(Icons.event_available_rounded, color: Color(0xFF1E40AF)),
+                      ),
+                      child: Text(
+                        _formatDate(studentJoiningDate),
+                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                      ),
+                    ),
+                  ),
 
                   // 💳 FEE PLAN & MEMBERSHIP SUBSCRIPTION
                   const SizedBox(height: 18),
@@ -1131,11 +1169,15 @@ extension _BatchRosterTabPart on _BatchControlCenterScreenState {
                                         icon: const Icon(Icons.calendar_today_rounded, size: 14),
                                         label: Text(_formatDate(regStartDate), style: const TextStyle(fontSize: 12)),
                                         onPressed: () async {
+                                          final effectiveFirst = batchStart ?? DateTime(2020);
+                                          final safeInit = regStartDate.isBefore(effectiveFirst)
+                                              ? effectiveFirst
+                                              : (regStartDate.isAfter(DateTime(2035)) ? DateTime(2035) : regStartDate);
                                           final picked = await showDatePicker(
                                             context: ctx,
-                                            initialDate: regStartDate,
-                                            firstDate: DateTime(2020),
-                                            lastDate: batchEnd ?? DateTime(2035),
+                                            initialDate: safeInit,
+                                            firstDate: effectiveFirst,
+                                            lastDate: DateTime(2035),
                                           );
                                           if (picked != null) {
                                             setDialogState(() => regStartDate = picked);
@@ -1353,6 +1395,7 @@ extension _BatchRosterTabPart on _BatchControlCenterScreenState {
                   'is_online': isHybrid ? studentIsOnline : (batchMode == 'online'),
                   'custom_data': {
                     ...customData,
+                    'joining_date': '${studentJoiningDate.year}-${studentJoiningDate.month.toString().padLeft(2, '0')}-${studentJoiningDate.day.toString().padLeft(2, '0')}',
                     if (dobCtrl.text.trim().isNotEmpty) 'dob': dobCtrl.text.trim(),
                     if (addrCtrl.text.trim().isNotEmpty) 'address': addrCtrl.text.trim(),
                   },
@@ -1484,6 +1527,8 @@ extension _BatchRosterTabPart on _BatchControlCenterScreenState {
     bool canAddStudents = true;
     bool canDeleteStudents = false;
     bool canEditAttendance = false;
+    final batchStart = _getBatchStartDate();
+    DateTime teacherJoiningDate = (batchStart != null && DateTime.now().isBefore(batchStart)) ? batchStart : DateTime.now();
 
     showDialog(
       context: context,
@@ -1562,6 +1607,37 @@ extension _BatchRosterTabPart on _BatchControlCenterScreenState {
                       });
                     },
                     phoneController: phoneCtrl,
+                  ),
+                  const SizedBox(height: 12),
+                  InkWell(
+                    onTap: () async {
+                      final effectiveFirst = batchStart ?? DateTime(2020);
+                      final safeInit = teacherJoiningDate.isBefore(effectiveFirst)
+                          ? effectiveFirst
+                          : (teacherJoiningDate.isAfter(DateTime(2035)) ? DateTime(2035) : teacherJoiningDate);
+                      final picked = await showDatePicker(
+                        context: ctx,
+                        initialDate: safeInit,
+                        firstDate: effectiveFirst,
+                        lastDate: DateTime(2035),
+                      );
+                      if (picked != null) {
+                        setDialogState(() => teacherJoiningDate = picked);
+                      }
+                    },
+                    borderRadius: BorderRadius.circular(8),
+                    child: InputDecorator(
+                      decoration: const InputDecoration(
+                        labelText: 'Joining Date',
+                        helperText: 'Date teacher joined the batch (cannot be before batch start date).',
+                        border: OutlineInputBorder(),
+                        prefixIcon: Icon(Icons.event_available_rounded, color: Color(0xFF1E40AF)),
+                      ),
+                      child: Text(
+                        _formatDate(teacherJoiningDate),
+                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                      ),
+                    ),
                   ),
                   const SizedBox(height: 18),
                   const Text('Subject & Session Attendance Authorization:', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
@@ -1658,6 +1734,7 @@ extension _BatchRosterTabPart on _BatchControlCenterScreenState {
                   'password': passwordCtrl.text.trim().isNotEmpty ? passwordCtrl.text.trim() : _generateRandomPassword('Teacher'),
                   'phone': savedPhone,
                   'assigned_slots': assignedSlots,
+                  'joining_date': '${teacherJoiningDate.year}-${teacherJoiningDate.month.toString().padLeft(2, '0')}-${teacherJoiningDate.day.toString().padLeft(2, '0')}',
                   'can_add_teachers': canAddTeachers,
                   'can_add_students': canAddStudents,
                   'can_delete_students': canDeleteStudents,
@@ -1688,6 +1765,7 @@ extension _BatchRosterTabPart on _BatchControlCenterScreenState {
     final customData = Map<String, dynamic>.from(student['custom_data'] is Map ? student['custom_data'] : {});
     final dobCtrl = TextEditingController(text: (student['date_of_birth'] ?? customData['dob'] ?? '').toString());
     final addrCtrl = TextEditingController(text: (customData['address'] ?? '').toString());
+    final batchStart = _getBatchStartDate();
     DateTime currentJoiningDate = _getStudentJoiningDate(student);
 
     final batchMode = (_registrationConfig['attendance_mode'] ?? widget.batch['class_mode'] ?? 'physical').toString();
@@ -1700,12 +1778,12 @@ extension _BatchRosterTabPart on _BatchControlCenterScreenState {
     final Map<String, TextEditingController> customControllers = {};
     for (final attr in customAttrs) {
       final key = attr['name']?.toString() ?? '';
-      if (key.isNotEmpty) {
+      if (key.isNotEmpty && key != 'joining_date') {
         customControllers[key] = TextEditingController(text: (customData[key] ?? '').toString());
       }
     }
     for (final entry in customData.entries) {
-      if (entry.key != 'dob' && entry.key != 'address' && !customControllers.containsKey(entry.key)) {
+      if (entry.key != 'dob' && entry.key != 'address' && entry.key != 'joining_date' && !customControllers.containsKey(entry.key)) {
         customControllers[entry.key] = TextEditingController(text: entry.value?.toString() ?? '');
       }
     }
@@ -1897,23 +1975,7 @@ extension _BatchRosterTabPart on _BatchControlCenterScreenState {
                             ..._levels.map((lvl) {
                               return DropdownMenuItem<String?>(
                                 value: lvl['id'].toString(),
-                                child: Row(
-                                  children: [
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                      decoration: BoxDecoration(
-                                        color: Colors.amber.shade100,
-                                        borderRadius: BorderRadius.circular(4),
-                                      ),
-                                      child: Text(
-                                        '#${lvl['level_order']}',
-                                        style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.amber.shade900),
-                                      ),
-                                    ),
-                                    const SizedBox(width: 8),
-                                    Text(lvl['name'] ?? '', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-                                  ],
-                                ),
+                                child: Text(lvl['name'] ?? '', style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
                               );
                             }),
                           ],
@@ -1958,10 +2020,14 @@ extension _BatchRosterTabPart on _BatchControlCenterScreenState {
                   const SizedBox(height: 12),
                   InkWell(
                     onTap: () async {
+                      final effectiveFirst = batchStart ?? DateTime(2020);
+                      final safeInit = currentJoiningDate.isBefore(effectiveFirst)
+                          ? effectiveFirst
+                          : (currentJoiningDate.isAfter(DateTime(2035)) ? DateTime(2035) : currentJoiningDate);
                       final picked = await showDatePicker(
-                        context: context,
-                        initialDate: currentJoiningDate,
-                        firstDate: DateTime(2020),
+                        context: ctx,
+                        initialDate: safeInit,
+                        firstDate: effectiveFirst,
                         lastDate: DateTime(2035),
                       );
                       if (picked != null) {
@@ -2043,11 +2109,10 @@ extension _BatchRosterTabPart on _BatchControlCenterScreenState {
                 Navigator.pop(ctx);
 
                 final updatedCustom = <String, dynamic>{...customData};
-                updatedCustom['joining_date'] =
-                    '${currentJoiningDate.year}-${currentJoiningDate.month.toString().padLeft(2, '0')}-${currentJoiningDate.day.toString().padLeft(2, '0')}';
                 if (dobCtrl.text.trim().isNotEmpty) updatedCustom['dob'] = dobCtrl.text.trim();
                 if (addrCtrl.text.trim().isNotEmpty) updatedCustom['address'] = addrCtrl.text.trim();
                 for (final entry in customControllers.entries) {
+                  if (entry.key == 'joining_date') continue;
                   final val = entry.value.text.trim();
                   if (val.isNotEmpty) {
                     updatedCustom[entry.key] = val;
@@ -2055,6 +2120,8 @@ extension _BatchRosterTabPart on _BatchControlCenterScreenState {
                     updatedCustom.remove(entry.key);
                   }
                 }
+                updatedCustom['joining_date'] =
+                    '${currentJoiningDate.year}-${currentJoiningDate.month.toString().padLeft(2, '0')}-${currentJoiningDate.day.toString().padLeft(2, '0')}';
 
                 final rawPhoneDigits = phoneCtrl.text.replaceAll(RegExp(r'\D'), '').trim();
                 final savedPhone = rawPhoneDigits.isNotEmpty ? '$editCountryCode $rawPhoneDigits' : null;
@@ -2109,6 +2176,12 @@ extension _BatchRosterTabPart on _BatchControlCenterScreenState {
     bool canEditAttendance = teacher['can_edit_saved_attendance'] == true;
     final rawSlots = teacher['assigned_slots'];
     final List<int> assignedSlots = (rawSlots is List) ? rawSlots.map((e) => (e as num).toInt()).toList() : [];
+    final batchStart = _getBatchStartDate();
+    final rawTeacherJoin = (teacher['joining_date'] ?? teacher['created_at'])?.toString();
+    final parsedTeacherJoin = rawTeacherJoin != null ? DateTime.tryParse(rawTeacherJoin) : null;
+    DateTime teacherJoiningDate = parsedTeacherJoin != null
+        ? DateTime(parsedTeacherJoin.year, parsedTeacherJoin.month, parsedTeacherJoin.day)
+        : ((batchStart != null && DateTime.now().isBefore(batchStart)) ? batchStart : DateTime.now());
 
     showDialog(
       context: context,
@@ -2251,6 +2324,37 @@ extension _BatchRosterTabPart on _BatchControlCenterScreenState {
                     },
                     phoneController: phoneCtrl,
                   ),
+                  const SizedBox(height: 12),
+                  InkWell(
+                    onTap: () async {
+                      final effectiveFirst = batchStart ?? DateTime(2020);
+                      final safeInit = teacherJoiningDate.isBefore(effectiveFirst)
+                          ? effectiveFirst
+                          : (teacherJoiningDate.isAfter(DateTime(2035)) ? DateTime(2035) : teacherJoiningDate);
+                      final picked = await showDatePicker(
+                        context: ctx,
+                        initialDate: safeInit,
+                        firstDate: effectiveFirst,
+                        lastDate: DateTime(2035),
+                      );
+                      if (picked != null) {
+                        setDialogState(() => teacherJoiningDate = picked);
+                      }
+                    },
+                    borderRadius: BorderRadius.circular(8),
+                    child: InputDecorator(
+                      decoration: const InputDecoration(
+                        labelText: 'Joining Date',
+                        helperText: 'Date teacher joined the batch (cannot be before batch start date).',
+                        border: OutlineInputBorder(),
+                        prefixIcon: Icon(Icons.event_available_rounded, color: Color(0xFF1E40AF)),
+                      ),
+                      child: Text(
+                        _formatDate(teacherJoiningDate),
+                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                      ),
+                    ),
+                  ),
                   const SizedBox(height: 18),
                   const Text('Subject & Session Attendance Authorization:', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
                   const SizedBox(height: 4),
@@ -2346,6 +2450,7 @@ extension _BatchRosterTabPart on _BatchControlCenterScreenState {
                     'password': changePassword && newPasswordCtrl.text.trim().isNotEmpty ? newPasswordCtrl.text.trim() : teacher['password'],
                     'phone': savedPhone,
                     'assigned_slots': assignedSlots,
+                    'joining_date': '${teacherJoiningDate.year}-${teacherJoiningDate.month.toString().padLeft(2, '0')}-${teacherJoiningDate.day.toString().padLeft(2, '0')}',
                     'can_add_teachers': canAddTeachers,
                     'can_add_students': canAddStudents,
                     'can_delete_students': canDeleteStudents,

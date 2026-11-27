@@ -3314,16 +3314,27 @@ extension _BatchAttendanceTabPart on _BatchControlCenterScreenState {
       'status': item['status'],
       'verification_mode': 'manual',
       'marked_at': DateTime.now().toIso8601String(),
+      'updated_at': DateTime.now().toIso8601String(),
     }).toList();
 
     try {
       await supabase.from('attendance_records').upsert(recordsToUpsert, onConflict: 'student_id, session_id');
       final updatedCount = _pendingDayAttendanceChanges.length;
 
-      setState(() {
-        _pendingDayAttendanceChanges.clear();
-        _isDayAttendanceUpdating = false;
-      });
+      // Refresh batch attendance records from server for accurate real-time stats
+      final allAttendanceData = await supabase
+          .from('attendance_records')
+          .select('id, session_id, student_id, status, session_date')
+          .eq('batch_id', widget.batch['id']);
+
+      if (mounted) {
+        _invalidateOptimizationCaches();
+        setState(() {
+          _allBatchAttendance = (allAttendanceData as List).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+          _pendingDayAttendanceChanges.clear();
+          _isDayAttendanceUpdating = false;
+        });
+      }
 
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
