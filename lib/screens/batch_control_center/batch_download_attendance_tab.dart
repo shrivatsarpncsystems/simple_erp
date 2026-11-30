@@ -88,6 +88,14 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
     // 2. Generate list of calendar months in range (for Payment Matrix)
     final filteredMonths = _getMonthsInRange(startRange, endRange);
 
+    // 2b. Filter finalised assessments for reports
+    final finalisedAssessments = _assessments.where((a) => a['is_finalised'] == true).toList();
+    final displayAssessments = _downloadIncludeAssessments
+        ? (_downloadSelectedAssessmentIds.isEmpty
+            ? finalisedAssessments
+            : finalisedAssessments.where((a) => _downloadSelectedAssessmentIds.contains(a['id']?.toString())).toList())
+        : <Map<String, dynamic>>[];
+
     // 3. Search query filter for students
     final q = _downloadSearchQuery.trim().toLowerCase();
     final displayStudents = _students.where((st) {
@@ -124,59 +132,22 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // 1. Report Mode Switcher Pills
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Container(
-                padding: const EdgeInsets.all(4),
-                decoration: BoxDecoration(
-                  color: Colors.grey.shade100,
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    _buildReportModePill(
-                      mode: 'attendance',
-                      label: 'Attendance Sheet',
-                      icon: Icons.checklist_rounded,
-                      isActive: currentMode == 'attendance',
-                    ),
-                    const SizedBox(width: 4),
-                    _buildReportModePill(
-                      mode: 'payments',
-                      label: 'Payment & Fee Sheet',
-                      icon: Icons.payments_rounded,
-                      isActive: currentMode == 'payments',
-                    ),
-                    const SizedBox(width: 4),
-                    _buildReportModePill(
-                      mode: 'combined',
-                      label: 'Master Combined Sheet',
-                      icon: Icons.table_chart_rounded,
-                      isActive: currentMode == 'combined',
-                    ),
-                  ],
-                ),
-              ),
-            ),
-            // Subject / Slot Filter Bar (Always visible in Attendance & Combined report modes)
-            if (currentMode == 'attendance' || currentMode == 'combined') ...[
-              () {
-                final templates = _getEffectiveDailySessionTemplates();
-                int maxSlots = _dailySessionsCount > templates.length ? _dailySessionsCount : templates.length;
-                for (final s in allInRangeSessions) {
-                  final slot = (s['slot_index'] as num?)?.toInt() ?? 1;
-                  if (slot > maxSlots) maxSlots = slot;
-                }
-                for (final s in _sessions) {
-                  final slot = (s['slot_index'] as num?)?.toInt() ?? 1;
-                  if (slot > maxSlots) maxSlots = slot;
-                }
+            // Unified Report Content & Filter Bar (Replaces separate top tabs)
+            () {
+              final templates = _getEffectiveDailySessionTemplates();
+              int maxSlots = _dailySessionsCount > templates.length ? _dailySessionsCount : templates.length;
+              for (final s in allInRangeSessions) {
+                final slot = (s['slot_index'] as num?)?.toInt() ?? 1;
+                if (slot > maxSlots) maxSlots = slot;
+              }
+              for (final s in _sessions) {
+                final slot = (s['slot_index'] as num?)?.toInt() ?? 1;
+                if (slot > maxSlots) maxSlots = slot;
+              }
 
-                return Padding(
-                  padding: const EdgeInsets.only(top: 14.0),
-                  child: Container(
+              final bool isAllSlotsActive = _downloadIncludeAttendance && _downloadSelectedSlots.isEmpty;
+
+              return Container(
                     width: double.infinity,
                     padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
                     decoration: BoxDecoration(
@@ -195,7 +166,7 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
                             Icon(Icons.tune_rounded, size: 16, color: Color(0xFF1E40AF)),
                             SizedBox(width: 6),
                             Text(
-                              'Subject / Slot Filter:',
+                              'Report Content & Filter:',
                               style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF1E293B)),
                             ),
                           ],
@@ -206,16 +177,28 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
                             _downloadSelectedSlots.isEmpty ? 'All Sessions ($maxSlots Slots)' : 'All Sessions',
                             style: const TextStyle(fontSize: 11),
                           ),
-                          selected: _downloadSelectedSlots.isEmpty,
+                          selected: isAllSlotsActive,
                           selectedColor: const Color(0xFF1E40AF),
                           backgroundColor: Colors.white,
-                          side: BorderSide(color: _downloadSelectedSlots.isEmpty ? const Color(0xFF1E40AF) : Colors.grey.shade300),
+                          side: BorderSide(
+                            color: isAllSlotsActive ? const Color(0xFF1E40AF) : Colors.grey.shade300,
+                          ),
                           labelStyle: TextStyle(
-                            color: _downloadSelectedSlots.isEmpty ? Colors.white : const Color(0xFF1E40AF),
-                            fontWeight: _downloadSelectedSlots.isEmpty ? FontWeight.bold : FontWeight.normal,
+                            color: isAllSlotsActive ? Colors.white : const Color(0xFF1E40AF),
+                            fontWeight: isAllSlotsActive ? FontWeight.bold : FontWeight.normal,
                           ),
                           onSelected: (val) {
-                            if (val) updateState(() => _downloadSelectedSlots.clear());
+                            updateState(() {
+                              if (val) {
+                                _downloadIncludeAttendance = true;
+                                _downloadSelectedSlots.clear();
+                              } else {
+                                if (_downloadIncludeFees || _downloadIncludeAssessments) {
+                                  _downloadIncludeAttendance = false;
+                                  _downloadSelectedSlots.clear();
+                                }
+                              }
+                            });
                           },
                         ),
                         ...List.generate(maxSlots, (i) {
@@ -243,7 +226,7 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
                               .replaceAll('#', '')
                               .trim();
                           final chipLabel = cleanName.isNotEmpty ? 'Slot $slotNum: $cleanName' : 'Slot #$slotNum';
-                          final isSel = _downloadSelectedSlots.contains(slotNum);
+                          final isSel = _downloadIncludeAttendance && _downloadSelectedSlots.contains(slotNum);
 
                           return FilterChip(
                             label: Text(chipLabel, style: const TextStyle(fontSize: 11)),
@@ -258,120 +241,307 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
                             onSelected: (val) {
                               updateState(() {
                                 if (val) {
+                                  _downloadIncludeAttendance = true;
                                   _downloadSelectedSlots.add(slotNum);
                                 } else {
                                   _downloadSelectedSlots.remove(slotNum);
+                                  if (_downloadSelectedSlots.isEmpty) {
+                                    if (_downloadIncludeFees || _downloadIncludeAssessments) {
+                                      _downloadIncludeAttendance = false;
+                                    } else {
+                                      _downloadIncludeAttendance = true;
+                                    }
+                                  }
                                 }
                               });
                             },
                           );
                         }),
                         Container(
-                          padding: const EdgeInsets.all(3),
-                          decoration: BoxDecoration(
-                            color: const Color(0xFFF1F5F9),
-                            borderRadius: BorderRadius.circular(10),
-                            border: Border.all(color: Colors.blueGrey.shade200),
+                          height: 22,
+                          width: 1.5,
+                          margin: const EdgeInsets.symmetric(horizontal: 4),
+                          color: Colors.blueGrey.shade200,
+                        ),
+                        FilterChip(
+                          avatar: Icon(
+                            Icons.payments_rounded,
+                            size: 14,
+                            color: _downloadIncludeFees ? Colors.white : const Color(0xFF0F766E),
                           ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              InkWell(
-                                onTap: () {
-                                  if (_downloadSessionSortMode != 'date') {
-                                    updateState(() => _downloadSessionSortMode = 'date');
-                                  }
-                                },
-                                borderRadius: BorderRadius.circular(8),
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                                  decoration: BoxDecoration(
-                                    color: _downloadSessionSortMode == 'date'
-                                        ? const Color(0xFF1E40AF)
-                                        : Colors.transparent,
-                                    borderRadius: BorderRadius.circular(8),
+                          label: const Text('Payment & Fee Sheet', style: TextStyle(fontSize: 11)),
+                          selected: _downloadIncludeFees,
+                          selectedColor: const Color(0xFF0F766E),
+                          backgroundColor: Colors.white,
+                          side: BorderSide(
+                            color: _downloadIncludeFees ? const Color(0xFF0F766E) : Colors.teal.shade200,
+                            width: _downloadIncludeFees ? 1.5 : 1.0,
+                          ),
+                          labelStyle: TextStyle(
+                            color: _downloadIncludeFees ? Colors.white : const Color(0xFF0F766E),
+                            fontWeight: _downloadIncludeFees ? FontWeight.bold : FontWeight.w600,
+                          ),
+                          tooltip: 'Include month-wise fee payment matrix. Can be viewed standalone or combined with slots.',
+                          onSelected: (val) {
+                            updateState(() {
+                              if (val) {
+                                _downloadIncludeFees = true;
+                              } else {
+                                if (_downloadIncludeAttendance || _downloadIncludeAssessments) {
+                                  _downloadIncludeFees = false;
+                                } else {
+                                  _downloadIncludeAttendance = true;
+                                  _downloadSelectedSlots.clear();
+                                  _downloadIncludeFees = false;
+                                }
+                              }
+                            });
+                          },
+                        ),
+                        Container(
+                          height: 22,
+                          width: 1.5,
+                          margin: const EdgeInsets.symmetric(horizontal: 4),
+                          color: Colors.blueGrey.shade200,
+                        ),
+                        FilterChip(
+                          avatar: Icon(
+                            Icons.assessment_rounded,
+                            size: 14,
+                            color: _downloadIncludeAssessments ? Colors.white : const Color(0xFF7C3AED),
+                          ),
+                          label: Text(
+                            finalisedAssessments.isEmpty
+                                ? 'Assessments (0)'
+                                : (_downloadSelectedAssessmentIds.isEmpty
+                                    ? 'Assessments (${finalisedAssessments.length})'
+                                    : 'Assessments (${_downloadSelectedAssessmentIds.length}/${finalisedAssessments.length})'),
+                            style: const TextStyle(fontSize: 11),
+                          ),
+                          selected: _downloadIncludeAssessments,
+                          selectedColor: const Color(0xFF7C3AED),
+                          backgroundColor: Colors.white,
+                          side: BorderSide(
+                            color: _downloadIncludeAssessments ? const Color(0xFF7C3AED) : Colors.purple.shade200,
+                            width: _downloadIncludeAssessments ? 1.5 : 1.0,
+                          ),
+                          labelStyle: TextStyle(
+                            color: _downloadIncludeAssessments ? Colors.white : const Color(0xFF7C3AED),
+                            fontWeight: _downloadIncludeAssessments ? FontWeight.bold : FontWeight.w600,
+                          ),
+                          tooltip: 'Include conducted & finalised assessment scores in report.',
+                          onSelected: (val) {
+                            if (finalisedAssessments.isEmpty) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: const Text('No finalised assessments found yet. Create & finalise tests in "Assessments & Tests" to include scores in this report.'),
+                                  backgroundColor: const Color(0xFF7C3AED),
+                                  duration: const Duration(seconds: 4),
+                                  action: SnackBarAction(
+                                    label: 'Go to Assessments',
+                                    textColor: Colors.white,
+                                    onPressed: () {
+                                      updateState(() => _activeCard = 6);
+                                    },
                                   ),
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Icon(
-                                        Icons.calendar_month_rounded,
-                                        size: 14,
-                                        color: _downloadSessionSortMode == 'date'
-                                            ? Colors.white
-                                            : Colors.blueGrey.shade700,
-                                      ),
-                                      const SizedBox(width: 5),
-                                      Text(
-                                        'By Date (S1, S2 → S1, S2)',
-                                        style: TextStyle(
-                                          fontSize: 11,
-                                          fontWeight: FontWeight.bold,
+                                ),
+                              );
+                              return;
+                            }
+                            updateState(() {
+                              if (val) {
+                                _downloadIncludeAssessments = true;
+                              } else {
+                                if (_downloadIncludeAttendance || _downloadIncludeFees) {
+                                  _downloadIncludeAssessments = false;
+                                } else {
+                                  _downloadIncludeAttendance = true;
+                                  _downloadSelectedSlots.clear();
+                                  _downloadIncludeAssessments = false;
+                                }
+                              }
+                            });
+                          },
+                        ),
+                        if (_downloadIncludeAssessments && finalisedAssessments.length > 1) ...[
+                          ...finalisedAssessments.map((a) {
+                            final aId = a['id']?.toString() ?? '';
+                            final aTitle = a['title']?.toString() ?? 'Test';
+                            final isSel = _downloadSelectedAssessmentIds.isEmpty || _downloadSelectedAssessmentIds.contains(aId);
+                            return FilterChip(
+                              label: Text(aTitle, style: const TextStyle(fontSize: 10)),
+                              selected: isSel,
+                              selectedColor: const Color(0xFF7C3AED),
+                              backgroundColor: Colors.white,
+                              side: BorderSide(color: isSel ? const Color(0xFF7C3AED) : Colors.grey.shade300),
+                              labelStyle: TextStyle(
+                                color: isSel ? Colors.white : const Color(0xFF7C3AED),
+                                fontWeight: isSel ? FontWeight.bold : FontWeight.normal,
+                              ),
+                              onSelected: (val) {
+                                updateState(() {
+                                  if (val) {
+                                    _downloadSelectedAssessmentIds.add(aId);
+                                  } else {
+                                    if (_downloadSelectedAssessmentIds.isEmpty) {
+                                      _downloadSelectedAssessmentIds.addAll(finalisedAssessments.map((e) => e['id']?.toString() ?? ''));
+                                    }
+                                    _downloadSelectedAssessmentIds.remove(aId);
+                                    if (_downloadSelectedAssessmentIds.isEmpty) {
+                                      if (_downloadIncludeAttendance || _downloadIncludeFees) {
+                                        _downloadIncludeAssessments = false;
+                                      } else {
+                                        _downloadIncludeAttendance = true;
+                                        _downloadIncludeAssessments = false;
+                                      }
+                                    }
+                                  }
+                                });
+                              },
+                            );
+                          }),
+                        ],
+                        if (_downloadIncludeAttendance) ...[
+                          Container(
+                            padding: const EdgeInsets.all(3),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFF1F5F9),
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(color: Colors.blueGrey.shade200),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                InkWell(
+                                  onTap: () {
+                                    if (_downloadSessionSortMode != 'date') {
+                                      updateState(() => _downloadSessionSortMode = 'date');
+                                    }
+                                  },
+                                  borderRadius: BorderRadius.circular(8),
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                    decoration: BoxDecoration(
+                                      color: _downloadSessionSortMode == 'date'
+                                          ? const Color(0xFF1E40AF)
+                                          : Colors.transparent,
+                                      borderRadius: BorderRadius.circular(8),
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(
+                                          Icons.calendar_month_rounded,
+                                          size: 14,
                                           color: _downloadSessionSortMode == 'date'
                                               ? Colors.white
-                                              : Colors.blueGrey.shade800,
+                                              : Colors.blueGrey.shade700,
                                         ),
-                                      ),
-                                    ],
+                                        const SizedBox(width: 5),
+                                        Text(
+                                          'By Date (S1, S2 → S1, S2)',
+                                          style: TextStyle(
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.bold,
+                                            color: _downloadSessionSortMode == 'date'
+                                                ? Colors.white
+                                                : Colors.blueGrey.shade800,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
                                   ),
                                 ),
-                              ),
-                              const SizedBox(width: 4),
-                              InkWell(
-                                onTap: () {
-                                  if (_downloadSessionSortMode != 'slot') {
-                                    updateState(() => _downloadSessionSortMode = 'slot');
-                                  }
-                                },
-                                borderRadius: BorderRadius.circular(8),
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                                  decoration: BoxDecoration(
-                                    color: _downloadSessionSortMode == 'slot'
-                                        ? const Color(0xFF0F766E)
-                                        : Colors.transparent,
-                                    borderRadius: BorderRadius.circular(8),
-                                  ),
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Icon(
-                                        Icons.view_agenda_rounded,
-                                        size: 14,
-                                        color: _downloadSessionSortMode == 'slot'
-                                            ? Colors.white
-                                            : Colors.blueGrey.shade700,
-                                      ),
-                                      const SizedBox(width: 5),
-                                      Text(
-                                        'Group by Session (S1, S1 → S2, S2)',
-                                        style: TextStyle(
-                                          fontSize: 11,
-                                          fontWeight: FontWeight.bold,
+                                const SizedBox(width: 4),
+                                InkWell(
+                                  onTap: () {
+                                    if (_downloadSessionSortMode != 'slot') {
+                                      updateState(() => _downloadSessionSortMode = 'slot');
+                                    }
+                                  },
+                                  borderRadius: BorderRadius.circular(8),
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                    decoration: BoxDecoration(
+                                      color: _downloadSessionSortMode == 'slot'
+                                          ? const Color(0xFF0F766E)
+                                          : Colors.transparent,
+                                      borderRadius: BorderRadius.circular(8),
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(
+                                          Icons.view_agenda_rounded,
+                                          size: 14,
                                           color: _downloadSessionSortMode == 'slot'
                                               ? Colors.white
-                                              : Colors.blueGrey.shade800,
+                                              : Colors.blueGrey.shade700,
                                         ),
-                                      ),
-                                    ],
+                                        const SizedBox(width: 5),
+                                        Text(
+                                          'Group by Session (S1, S1 → S2, S2)',
+                                          style: TextStyle(
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.bold,
+                                            color: _downloadSessionSortMode == 'slot'
+                                                ? Colors.white
+                                                : Colors.blueGrey.shade800,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
                                   ),
                                 ),
-                              ),
-                            ],
+                              ],
+                            ),
                           ),
-                        ),
+                        ],
                       ],
                     ),
-                  ),
-                );
-              }(),
-            ],
+                  );
+                }(),
             const SizedBox(height: 18),
 
             // 2. Title & Action Row (Fully Responsive)
             LayoutBuilder(
               builder: (context, headerConstraints) {
                 final isCompact = headerConstraints.maxWidth < 1180;
+
+                String computedTitle;
+                IconData computedIcon;
+                String computedSubtitle;
+
+                final bool hasAtt = _downloadIncludeAttendance;
+                final bool hasFee = _downloadIncludeFees;
+                final bool hasAss = _downloadIncludeAssessments && displayAssessments.isNotEmpty;
+
+                if (hasAtt && hasFee && hasAss) {
+                  computedTitle = 'Master Attendance, Fee & Assessment Combined Report';
+                  computedIcon = Icons.table_chart_rounded;
+                  computedSubtitle = 'Complete master export combining attendance analytics, fee payments, and exam marks.';
+                } else if (hasAtt && hasAss) {
+                  computedTitle = 'Attendance & Assessment Performance Report';
+                  computedIcon = Icons.fact_check_rounded;
+                  computedSubtitle = 'Combined view of date-wise attendance records alongside student exam marks.';
+                } else if (hasFee && hasAss) {
+                  computedTitle = 'Fee & Assessment Status Report';
+                  computedIcon = Icons.pie_chart_rounded;
+                  computedSubtitle = 'Student fee payment subscription matrices paired with assessment marks.';
+                } else if (hasAss) {
+                  computedTitle = 'Conducted Assessments & Marksheet Report';
+                  computedIcon = Icons.assignment_turned_in_rounded;
+                  computedSubtitle = 'Academic test scores, pass/fail status, and student rankings across finalised exams.';
+                } else if (currentMode == 'payments') {
+                  computedTitle = 'Month-Wise Fee & Payment Status Report';
+                  computedIcon = Icons.payments_rounded;
+                  computedSubtitle = 'Track month-by-month subscription status (PAID, PARTIAL, UNPAID, NILL) across multi-month student fee plans.';
+                } else {
+                  computedTitle = 'Download & Export Attendance Report';
+                  computedIcon = Icons.checklist_rounded;
+                  computedSubtitle = 'Date-wise attendance matrix with student joining date handling (dates before joining are marked NILL, not absent).';
+                }
+
                 final titleColumn = Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -384,9 +554,7 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
                             borderRadius: BorderRadius.circular(8),
                           ),
                           child: Icon(
-                            currentMode == 'attendance'
-                                ? Icons.checklist_rounded
-                                : (currentMode == 'payments' ? Icons.payments_rounded : Icons.table_chart_rounded),
+                            computedIcon,
                             color: const Color(0xFF1E40AF),
                             size: 24,
                           ),
@@ -394,11 +562,7 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
                         const SizedBox(width: 12),
                         Expanded(
                           child: Text(
-                            currentMode == 'attendance'
-                                ? 'Download & Export Attendance Report'
-                                : (currentMode == 'payments'
-                                    ? 'Month-Wise Fee & Payment Status Report'
-                                    : 'Master Attendance & Fee Combined Report'),
+                            computedTitle,
                             style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
                             softWrap: true,
                           ),
@@ -407,11 +571,7 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
                     ),
                     const SizedBox(height: 6),
                     Text(
-                      currentMode == 'attendance'
-                          ? 'Date-wise attendance matrix with student joining date handling (dates before joining are marked NILL, not absent).'
-                          : (currentMode == 'payments'
-                              ? 'Track month-by-month subscription status (PAID, PARTIAL, UNPAID, NILL) across multi-month student fee plans.'
-                              : 'Comprehensive master export combining student attendance analytics, month-wise fee statuses, and outstanding balances.'),
+                      computedSubtitle,
                       style: TextStyle(fontSize: 13, color: Colors.blueGrey.shade700),
                     ),
                   ],
@@ -430,6 +590,7 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
                         startRange: startRange,
                         endRange: endRange,
                         customAttrs: customAttrs,
+                        assessments: displayAssessments,
                         isCompact: true,
                       ),
                     ],
@@ -449,6 +610,7 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
                         startRange: startRange,
                         endRange: endRange,
                         customAttrs: customAttrs,
+                        assessments: displayAssessments,
                         isCompact: false,
                       ),
                     ),
@@ -572,14 +734,22 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
                                   color: Color(0xFF1E40AF),
                                 ),
                                 const SizedBox(width: 6),
-                                Text(
-                                  '${filteredSessions.length} Sessions Included',
-                                  style: const TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.bold,
-                                    color: Color(0xFF1E40AF),
-                                  ),
-                                ),
+                                () {
+                                  final parts = <String>[];
+                                  if (_downloadIncludeAttendance) parts.add('${filteredSessions.length} Sessions');
+                                  if (_downloadIncludeFees) parts.add('${filteredMonths.length} Months');
+                                  if (_downloadIncludeAssessments && displayAssessments.isNotEmpty) {
+                                    parts.add('${displayAssessments.length} Tests');
+                                  }
+                                  return Text(
+                                    parts.isEmpty ? 'Report Ready' : '${parts.join(" • ")} Included',
+                                    style: const TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.bold,
+                                      color: Color(0xFF1E40AF),
+                                    ),
+                                  );
+                                }(),
                               ],
                             ),
                           );
@@ -797,6 +967,7 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
                           feesByStudent: feesByStudent,
                           levelNames: levelNames,
                           joiningDates: joiningDates,
+                          assessments: displayAssessments,
                         ),
                         if (chunkIdx < sessionChunks.length - 1) const SizedBox(height: 24),
                       ],
@@ -820,6 +991,7 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
     required DateTime endRange,
     required List<Map<String, dynamic>> customAttrs,
     List<Map<String, dynamic>>? students,
+    List<Map<String, dynamic>>? assessments,
     bool isCompact = false,
   }) {
     final exportStudents = students ?? _students;
@@ -844,6 +1016,7 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
             startRange: startRange,
             endRange: endRange,
             customAttrs: customAttrs,
+            assessments: assessments,
             copyOnly: true,
           ),
         ),
@@ -863,6 +1036,7 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
             startRange: startRange,
             endRange: endRange,
             customAttrs: customAttrs,
+            assessments: assessments,
           ),
         ),
         ElevatedButton.icon(
@@ -881,6 +1055,7 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
             startRange: startRange,
             endRange: endRange,
             customAttrs: customAttrs,
+            assessments: assessments,
           ),
         ),
         ElevatedButton.icon(
@@ -899,6 +1074,7 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
             startRange: startRange,
             endRange: endRange,
             customAttrs: customAttrs,
+            assessments: assessments,
             copyOnly: false,
           ),
         ),
@@ -922,6 +1098,7 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
     required Map<String, List<Map<String, dynamic>>> feesByStudent,
     required Map<dynamic, String> levelNames,
     required Map<String, DateTime> joiningDates,
+    List<Map<String, dynamic>> assessments = const [],
   }) {
     final startNum = totalChunks > 1 ? (chunkIndex * _downloadSessionColumnsLimit + 1) : 1;
     final endNum = totalChunks > 1 ? (chunkIndex * _downloadSessionColumnsLimit + chunkSessions.length) : chunkSessions.length;
@@ -1039,7 +1216,7 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
                       dataRowMinHeight: 48,
                       dataRowMaxHeight: 58,
                       columnSpacing: 18,
-                      columns: _buildDataTableColumns(chunkSessions, filteredMonths, customAttrs, currentMode),
+                      columns: _buildDataTableColumns(chunkSessions, filteredMonths, customAttrs, currentMode, assessments),
                       rows: displayStudents.map((st) {
                         return _buildDataTableRow(
                           st,
@@ -1052,6 +1229,7 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
                           levelNames: levelNames,
                           joiningDates: joiningDates,
                           allSessionsForSummary: allSessions,
+                          assessments: assessments,
                         );
                       }).toList(),
                     ),
@@ -1264,42 +1442,7 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
     );
   }
 
-  // ==========================================
-  // HELPER: REPORT MODE PILL SWITCHER
-  // ==========================================
-  Widget _buildReportModePill({
-    required String mode,
-    required String label,
-    required IconData icon,
-    required bool isActive,
-  }) {
-    return InkWell(
-      onTap: () => updateState(() => _downloadReportMode = mode),
-      borderRadius: BorderRadius.circular(10),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-        decoration: BoxDecoration(
-          color: isActive ? const Color(0xFF1E40AF) : Colors.transparent,
-          borderRadius: BorderRadius.circular(10),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(icon, size: 16, color: isActive ? Colors.white : Colors.blueGrey.shade700),
-            const SizedBox(width: 6),
-            Text(
-              label,
-              style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.bold,
-                color: isActive ? Colors.white : Colors.blueGrey.shade800,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
+
 
   // ==========================================
   // HELPER: GET MONTHS IN RANGE
@@ -1478,8 +1621,9 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
     List<Map<String, dynamic>> filteredSessions,
     List<DateTime> filteredMonths,
     List<Map<String, dynamic>> customAttrs,
-    String reportMode,
-  ) {
+    String reportMode, [
+    List<Map<String, dynamic>> assessments = const [],
+  ]) {
     final cols = <DataColumn>[];
 
     // 1. Student Name (Always present)
@@ -1606,6 +1750,37 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
       }
     }
 
+    // 5. Finalised Assessment Columns
+    if (_downloadIncludeAssessments && assessments.isNotEmpty) {
+      for (final a in assessments) {
+        final aTitle = a['title'] ?? 'Assessment';
+        final aSub = a['subject'] ?? 'General';
+        final aMax = (a['max_marks'] as num?)?.toDouble() ?? 100.0;
+        final aPass = (a['passing_marks'] as num?)?.toDouble() ?? 40.0;
+        cols.add(
+          DataColumn(
+            label: Tooltip(
+              message: '$aTitle\nSubject: $aSub\nMax Marks: $aMax\nPassing Marks: $aPass',
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    aTitle,
+                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: Color(0xFF7C3AED)),
+                  ),
+                  const SizedBox(height: 1),
+                  Text(
+                    '$aSub (/$aMax)',
+                    style: TextStyle(fontSize: 10, fontWeight: FontWeight.w600, color: Colors.purple.shade700),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      }
+    }
+
     return cols;
   }
 
@@ -1620,6 +1795,7 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
     Map<dynamic, String>? levelNames,
     Map<String, DateTime>? joiningDates,
     List<Map<String, dynamic>>? allSessionsForSummary,
+    List<Map<String, dynamic>> assessments = const [],
   }) {
     final sId = st['id'].toString();
     final name = st['full_name'] ?? 'Student';
@@ -1957,6 +2133,48 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
             ),
           ),
         );
+      }
+    }
+
+    // Assessment Score Columns
+    if (_downloadIncludeAssessments && assessments.isNotEmpty) {
+      for (final a in assessments) {
+        final aResults = List<Map<String, dynamic>>.from(a['assessment_results'] ?? []);
+        final rMatch = aResults.where((r) => r['student_id']?.toString() == sId);
+        final r = rMatch.isNotEmpty ? rMatch.first : null;
+        final m = (r?['marks_obtained'] as num?)?.toDouble();
+        final maxM = (a['max_marks'] as num?)?.toDouble() ?? 100.0;
+        final passM = (a['passing_marks'] as num?)?.toDouble() ?? 40.0;
+        final isPassed = (m != null) ? m >= passM : false;
+
+        if (m != null) {
+          cells.add(
+            DataCell(
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                decoration: BoxDecoration(
+                  color: isPassed ? Colors.green.shade50 : Colors.red.shade50,
+                  borderRadius: BorderRadius.circular(6),
+                  border: Border.all(color: isPassed ? Colors.green.shade300 : Colors.red.shade300),
+                ),
+                child: Text(
+                  '${m.toString().replaceAll('.0', '')} / ${maxM.toString().replaceAll('.0', '')}',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.bold,
+                    color: isPassed ? Colors.green.shade900 : Colors.red.shade900,
+                  ),
+                ),
+              ),
+            ),
+          );
+        } else {
+          cells.add(
+            const DataCell(
+              Text('-', style: TextStyle(color: Colors.grey, fontSize: 12)),
+            ),
+          );
+        }
       }
     }
 
@@ -2333,6 +2551,7 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
     required DateTime startRange,
     required DateTime endRange,
     required List<Map<String, dynamic>> customAttrs,
+    List<Map<String, dynamic>>? assessments,
     required bool copyOnly,
   }) async {
     final buffer = StringBuffer();
@@ -2444,6 +2663,16 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
         if (_downloadSelectedColumns.contains('paid_months')) headers.add('"Paid Months"');
         if (_downloadSelectedColumns.contains('unpaid_months')) headers.add('"Unpaid Months"');
         if (_downloadSelectedColumns.contains('balance_due')) headers.add('"Balance Due ($_batchCurrencyCode)"');
+      }
+
+      if (_downloadIncludeAssessments && (assessments?.isNotEmpty ?? false)) {
+        for (final a in assessments!) {
+          final aTitle = (a['title'] ?? 'Assessment').toString().replaceAll('"', "'");
+          final aSub = (a['subject'] ?? '').toString().replaceAll('"', "'");
+          final aMax = (a['max_marks'] as num?)?.toDouble() ?? 100.0;
+          final maxStr = aMax.toString().replaceAll('.0', '');
+          headers.add('"$aTitle ($aSub - Max: $maxStr)"');
+        }
       }
 
       buffer.writeln(headers.join(','));
@@ -2561,6 +2790,20 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
           if (_downloadSelectedColumns.contains('balance_due')) row.add(totalBalance.toInt());
         }
 
+        if (_downloadIncludeAssessments && (assessments?.isNotEmpty ?? false)) {
+          for (final a in assessments!) {
+            final aResults = List<Map<String, dynamic>>.from(a['assessment_results'] ?? []);
+            final rMatch = aResults.where((r) => r['student_id']?.toString() == sId);
+            final r = rMatch.isNotEmpty ? rMatch.first : null;
+            final m = (r?['marks_obtained'] as num?)?.toDouble();
+            if (m != null) {
+              row.add('"${m.toString().replaceAll('.0', '')}"');
+            } else {
+              row.add('"-"');
+            }
+          }
+        }
+
         buffer.writeln(row.join(','));
       }
 
@@ -2573,7 +2816,9 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
     final sDateFormatted = '${startRange.year}-${startRange.month.toString().padLeft(2, '0')}-${startRange.day.toString().padLeft(2, '0')}';
     final eDateFormatted = '${endRange.year}-${endRange.month.toString().padLeft(2, '0')}-${endRange.day.toString().padLeft(2, '0')}';
     final batchName = (widget.batch['name'] ?? 'batch').toString().replaceAll(RegExp(r'\s+'), '_');
-    final modePrefix = reportMode == 'payments' ? 'fees' : (reportMode == 'combined' ? 'master_report' : 'attendance');
+    final modePrefix = (_downloadIncludeAssessments && (assessments?.isNotEmpty ?? false) && reportMode == 'attendance')
+        ? 'attendance_assessments'
+        : (reportMode == 'payments' ? 'fees' : (reportMode == 'combined' ? 'master_report' : 'attendance'));
     final fileName = '${modePrefix}_${batchName}_${sDateFormatted}_to_$eDateFormatted.csv';
 
     await Clipboard.setData(ClipboardData(text: csvContent));
@@ -2618,6 +2863,7 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
     required DateTime startRange,
     required DateTime endRange,
     required List<Map<String, dynamic>> customAttrs,
+    List<Map<String, dynamic>>? assessments,
   }) async {
     final reportMode = _downloadReportMode;
     final excel = xl.Excel.createExcel();
@@ -2734,6 +2980,16 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
         if (_downloadSelectedColumns.contains('balance_due')) headers.add(xl.TextCellValue('Balance Due ($_batchCurrencyCode)'));
       }
 
+      if (_downloadIncludeAssessments && (assessments?.isNotEmpty ?? false)) {
+        for (final a in assessments!) {
+          final aTitle = (a['title'] ?? 'Assessment').toString();
+          final aSub = (a['subject'] ?? '').toString();
+          final aMax = (a['max_marks'] as num?)?.toDouble() ?? 100.0;
+          final maxStr = aMax.toString().replaceAll('.0', '');
+          headers.add(xl.TextCellValue('$aTitle ($aSub - Max: $maxStr)'));
+        }
+      }
+
       sheet.appendRow(headers);
 
       // 2. Data Rows
@@ -2847,6 +3103,20 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
           if (_downloadSelectedColumns.contains('balance_due')) row.add(xl.IntCellValue(totalBalance.toInt()));
         }
 
+        if (_downloadIncludeAssessments && (assessments?.isNotEmpty ?? false)) {
+          for (final a in assessments!) {
+            final aResults = List<Map<String, dynamic>>.from(a['assessment_results'] ?? []);
+            final rMatch = aResults.where((r) => r['student_id']?.toString() == sId);
+            final r = rMatch.isNotEmpty ? rMatch.first : null;
+            final m = (r?['marks_obtained'] as num?)?.toDouble();
+            if (m != null) {
+              row.add(xl.DoubleCellValue(m));
+            } else {
+              row.add(xl.TextCellValue('-'));
+            }
+          }
+        }
+
         sheet.appendRow(row);
       }
     }
@@ -2857,7 +3127,9 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
     final sDateFormatted = '${startRange.year}-${startRange.month.toString().padLeft(2, '0')}-${startRange.day.toString().padLeft(2, '0')}';
     final eDateFormatted = '${endRange.year}-${endRange.month.toString().padLeft(2, '0')}-${endRange.day.toString().padLeft(2, '0')}';
     final batchName = (widget.batch['name'] ?? 'batch').toString().replaceAll(RegExp(r'\s+'), '_');
-    final modePrefix = reportMode == 'payments' ? 'fees' : (reportMode == 'combined' ? 'master_report' : 'attendance');
+    final modePrefix = (_downloadIncludeAssessments && (assessments?.isNotEmpty ?? false) && reportMode == 'attendance')
+        ? 'attendance_assessments'
+        : (reportMode == 'payments' ? 'fees' : (reportMode == 'combined' ? 'master_report' : 'attendance'));
     final fileName = '${modePrefix}_${batchName}_${sDateFormatted}_to_$eDateFormatted.xlsx';
 
     final savedPath = await downloadRawBytes(fileName, bytes, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
@@ -2883,6 +3155,7 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
     required DateTime startRange,
     required DateTime endRange,
     required List<Map<String, dynamic>> customAttrs,
+    List<Map<String, dynamic>>? assessments,
   }) async {
     final reportMode = _downloadReportMode;
 
@@ -2996,6 +3269,13 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
         if (_downloadSelectedColumns.contains('balance_due')) headers.add('Due ($_batchCurrencyCode)');
       }
 
+      if (_downloadIncludeAssessments && (assessments?.isNotEmpty ?? false)) {
+        for (final a in assessments!) {
+          final aTitle = (a['title'] ?? 'Test').toString();
+          headers.add(aTitle);
+        }
+      }
+
       // 2. Build Rows
       final tableData = <List<String>>[];
       for (final st in students) {
@@ -3098,8 +3378,27 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
           if (_downloadSelectedColumns.contains('balance_due')) row.add('$_batchCurrencySymbol${totalBalance.toInt()}');
         }
 
+        if (_downloadIncludeAssessments && (assessments?.isNotEmpty ?? false)) {
+          for (final a in assessments!) {
+            final aResults = List<Map<String, dynamic>>.from(a['assessment_results'] ?? []);
+            final rMatch = aResults.where((r) => r['student_id']?.toString() == sId);
+            final r = rMatch.isNotEmpty ? rMatch.first : null;
+            final m = (r?['marks_obtained'] as num?)?.toDouble();
+            final maxM = (a['max_marks'] as num?)?.toDouble() ?? 100.0;
+            if (m != null) {
+              row.add('${m.toString().replaceAll('.0', '')}/${maxM.toString().replaceAll('.0', '')}');
+            } else {
+              row.add('-');
+            }
+          }
+        }
+
         tableData.add(row);
       }
+
+      final reportTitle = (_downloadIncludeAssessments && (assessments?.isNotEmpty ?? false))
+          ? '$batchName - ${reportMode.toUpperCase()} & ASSESSMENTS REPORT'
+          : '$batchName - ${reportMode.toUpperCase()} REPORT';
 
       pdf.addPage(
         pw.MultiPage(
@@ -3115,7 +3414,7 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
                 pw.Column(
                   crossAxisAlignment: pw.CrossAxisAlignment.start,
                   children: [
-                    pw.Text('$batchName - ${reportMode.toUpperCase()} REPORT', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 13, color: p.PdfColors.blue900)),
+                    pw.Text(reportTitle, style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 13, color: p.PdfColors.blue900)),
                     pw.Text('Date Range: $sDateFormatted to $eDateFormatted ${sessionChunks.length > 1 ? "| Table ${chunkIdx + 1} of ${sessionChunks.length} (Sessions $startIdx-$endIdx)" : ""}', style: const pw.TextStyle(fontSize: 9, color: p.PdfColors.grey700)),
                   ],
                 ),
@@ -3145,7 +3444,9 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
     }
 
     final bytes = await pdf.save();
-    final filePrefix = reportMode == 'payments' ? 'fees' : (reportMode == 'combined' ? 'master_report' : 'attendance');
+    final filePrefix = (_downloadIncludeAssessments && (assessments?.isNotEmpty ?? false) && reportMode == 'attendance')
+        ? 'attendance_assessments'
+        : (reportMode == 'payments' ? 'fees' : (reportMode == 'combined' ? 'master_report' : 'attendance'));
     final sStr = '${startRange.year}-${startRange.month.toString().padLeft(2, '0')}-${startRange.day.toString().padLeft(2, '0')}';
     final eStr = '${endRange.year}-${endRange.month.toString().padLeft(2, '0')}-${endRange.day.toString().padLeft(2, '0')}';
     final fileName = '${filePrefix}_${batchName.replaceAll(RegExp(r'\s+'), '_')}_${sStr}_to_$eStr.pdf';

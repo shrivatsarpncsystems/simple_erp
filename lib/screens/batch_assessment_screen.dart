@@ -1,105 +1,2649 @@
 import 'package:flutter/material.dart';
+import '../main.dart'; // Access global 'supabase' client
 
-class BatchAssessmentScreen extends StatelessWidget {
+const List<String> _kMonthsShort = [
+  'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+  'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+];
+
+class BatchAssessmentScreen extends StatefulWidget {
   final Map<String, dynamic> organization;
   final Map<String, dynamic> batch;
+  final List<Map<String, dynamic>>? initialStudents;
+  final List<Map<String, dynamic>>? dailySessionTemplates;
+  final VoidCallback? onAssessmentsChanged;
+  final bool isEmbedded;
 
   const BatchAssessmentScreen({
     super.key,
     required this.organization,
     required this.batch,
+    this.initialStudents,
+    this.dailySessionTemplates,
+    this.onAssessmentsChanged,
+    this.isEmbedded = false,
   });
 
   @override
+  State<BatchAssessmentScreen> createState() => _BatchAssessmentScreenState();
+}
+
+class _BatchAssessmentScreenState extends State<BatchAssessmentScreen> {
+  bool _isLoading = true;
+  List<Map<String, dynamic>> _assessments = [];
+  List<Map<String, dynamic>> _students = [];
+  List<Map<String, dynamic>> _levels = [];
+
+  String _searchQuery = '';
+  String _selectedStatusFilter = 'all'; // 'all', 'finalised', 'draft'
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.initialStudents != null && widget.initialStudents!.isNotEmpty) {
+      _students = List<Map<String, dynamic>>.from(widget.initialStudents!);
+    }
+    _fetchData();
+  }
+
+  DateTime? _getBatchStartDate() {
+    final s = widget.batch['start_date']?.toString();
+    if (s == null) return null;
+    return DateTime.tryParse(s);
+  }
+
+  DateTime? _getBatchEndDate() {
+    final s = widget.batch['end_date']?.toString();
+    if (s == null) return null;
+    return DateTime.tryParse(s);
+  }
+
+  String _formatDate(DateTime d) {
+    return '${d.day} ${_kMonthsShort[d.month - 1]} ${d.year}';
+  }
+
+  int get _maxDailySessions {
+    final count = (widget.batch['daily_sessions_count'] as num?)?.toInt();
+    if (count != null && count > 0) return count;
+    final tmpls = widget.dailySessionTemplates?.length;
+    if (tmpls != null && tmpls > 0) return tmpls;
+    return 6; // default standard is 6 slots
+  }
+
+  String _getDefaultSessionName(int slotIndex) {
+    if (widget.dailySessionTemplates != null &&
+        slotIndex - 1 < widget.dailySessionTemplates!.length) {
+      final raw = (widget.dailySessionTemplates![slotIndex - 1]['name'] ?? '').toString().trim();
+      final clean = _cleanSubjectName(raw);
+      if (clean.isNotEmpty && !clean.toLowerCase().startsWith('session #')) {
+        return 'S$slotIndex: $clean';
+      }
+    }
+    return 'S$slotIndex';
+  }
+
+  String _cleanSubjectName(String raw) {
+    return raw
+        .replaceAll(RegExp(r'#?\(auto\)|#?\{auto\}', caseSensitive: false), '')
+        .replaceAll(RegExp(r'#?\(subject_auto\)|#?\{subject_auto\}', caseSensitive: false), '')
+        .replaceAll(RegExp(r'#?\(subject_count\)|#?\{subject_count\}', caseSensitive: false), '')
+        .replaceAll(RegExp(r'#?\(sub_auto\)|#?\{sub_auto\}', caseSensitive: false), '')
+        .replaceAll(RegExp(r'\(day[^)]*\)|\{day[^}]*\}', caseSensitive: false), '')
+        .replaceAll(RegExp(r'\(slot[^)]*\)|\{slot[^}]*\}', caseSensitive: false), '')
+        .replaceAll('#', '')
+        .trim();
+  }
+
+  List<Map<String, dynamic>> _getDefaultGradeTiers() {
+    return [
+      {'letter': 'O', 'modifier': '', 'min_pct': 90.0, 'max_pct': 100.0, 'is_passed': true},
+      {'letter': 'A', 'modifier': '+', 'min_pct': 80.0, 'max_pct': 89.99, 'is_passed': true},
+      {'letter': 'A', 'modifier': '', 'min_pct': 70.0, 'max_pct': 79.99, 'is_passed': true},
+      {'letter': 'B', 'modifier': '+', 'min_pct': 60.0, 'max_pct': 69.99, 'is_passed': true},
+      {'letter': 'B', 'modifier': '', 'min_pct': 50.0, 'max_pct': 59.99, 'is_passed': true},
+      {'letter': 'C', 'modifier': '', 'min_pct': 40.0, 'max_pct': 49.99, 'is_passed': true},
+      {'letter': 'F', 'modifier': '', 'min_pct': 0.0, 'max_pct': 39.99, 'is_passed': false},
+    ];
+  }
+
+  Map<String, dynamic> _computeGradeForPercentage(
+    double pct,
+    List<Map<String, dynamic>> tiers,
+    double failBelowPct,
+  ) {
+    for (final tier in tiers) {
+      final min = (tier['min_pct'] as num?)?.toDouble() ?? 0.0;
+      final max = (tier['max_pct'] as num?)?.toDouble() ?? 100.0;
+      if (pct >= (min - 0.001) && pct <= (max + 0.001)) {
+        final l = (tier['letter'] ?? 'C').toString().trim();
+        final m = (tier['modifier'] ?? '').toString().trim();
+        final isPassed = pct >= failBelowPct && (tier['is_passed'] != false);
+        return {
+          'grade': '$l$m',
+          'is_passed': isPassed,
+        };
+      }
+    }
+    final isPassed = pct >= failBelowPct;
+    return {
+      'grade': isPassed ? 'Pass' : 'Fail',
+      'is_passed': isPassed,
+    };
+  }
+
+  Future<void> _fetchData() async {
+    setState(() => _isLoading = true);
+    final batchId = widget.batch['id']?.toString() ?? '';
+    final orgId = widget.organization['id']?.toString() ?? '';
+
+    try {
+      final results = await Future.wait([
+        supabase
+            .from('assessments')
+            .select('*, assessment_results(*)')
+            .eq('batch_id', batchId)
+            .order('assessment_date', ascending: false),
+        if (_students.isEmpty)
+          supabase
+              .from('students')
+              .select()
+              .eq('batch_id', batchId)
+              .order('roll_number', ascending: true)
+        else
+          Future.value(_students),
+        supabase
+            .from('organization_levels')
+            .select()
+            .eq('organization_id', orgId)
+            .order('level_order', ascending: true),
+      ]);
+
+      if (mounted) {
+        setState(() {
+          _assessments = List<Map<String, dynamic>>.from(results[0] as List);
+          _students = List<Map<String, dynamic>>.from(results[1] as List);
+          _levels = List<Map<String, dynamic>>.from(results[2] as List);
+          _isLoading = false;
+        });
+      }
+    } catch (e) {
+      debugPrint('Error fetching assessment data: $e');
+      if (mounted) {
+        setState(() => _isLoading = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Failed to load assessments: $e'), backgroundColor: Colors.red),
+        );
+      }
+    }
+  }
+
+  // ==========================================
+  // CREATE / EDIT ASSESSMENT DIALOG
+  // ==========================================
+  void _showCreateOrEditAssessmentDialog([Map<String, dynamic>? existing]) {
+    final isEditing = existing != null;
+    final titleController = TextEditingController(text: existing?['title'] ?? '');
+    final descController = TextEditingController(text: existing?['description'] ?? '');
+
+    final batchStart = _getBatchStartDate();
+    final batchEnd = _getBatchEndDate();
+
+    DateTime selectedDate = existing != null
+        ? (DateTime.tryParse(existing['assessment_date']?.toString() ?? '') ?? DateTime.now())
+        : (batchStart != null && DateTime.now().isBefore(batchStart)
+            ? batchStart
+            : (batchEnd != null && DateTime.now().isAfter(batchEnd) ? batchEnd : DateTime.now()));
+
+    String? selectedLevelId = existing?['promotes_to_level_id']?.toString();
+
+    // Pass / Fail criteria percentage (default 40%)
+    double failBelowPct = 40.0;
+    final failBelowController = TextEditingController(text: '40');
+
+    // Parse existing grade tiers
+    List<Map<String, dynamic>> gradeTiers = [];
+    if (existing?['grade_tiers'] != null) {
+      final raw = existing!['grade_tiers'];
+      if (raw is Map && raw['tiers'] is List) {
+        gradeTiers = List<Map<String, dynamic>>.from(
+          (raw['tiers'] as List).map((e) => Map<String, dynamic>.from(e as Map)),
+        );
+        if (raw['fail_below'] != null) {
+          failBelowPct = (raw['fail_below'] as num).toDouble();
+          failBelowController.text = failBelowPct.toString().replaceAll('.0', '');
+        }
+      } else if (raw is List) {
+        gradeTiers = List<Map<String, dynamic>>.from(
+          raw.map((e) => Map<String, dynamic>.from(e as Map)),
+        );
+      }
+    }
+    if (gradeTiers.isEmpty) {
+      gradeTiers = _getDefaultGradeTiers();
+    }
+
+    // Prepare session slots drafts (S1 to S_maxDailySessions)
+    final int maxSlots = _maxDailySessions;
+    final List<_SessionSlotDraft> slotDrafts = [];
+
+    // Parse existing sessions_config
+    final List<Map<String, dynamic>> existingSessions = [];
+    if (existing?['sessions_config'] != null && existing!['sessions_config'] is List) {
+      existingSessions.addAll(
+        List<Map<String, dynamic>>.from(
+          (existing['sessions_config'] as List).map((e) => Map<String, dynamic>.from(e as Map)),
+        ),
+      );
+    }
+
+    for (int i = 1; i <= maxSlots; i++) {
+      final code = 'S$i';
+      Map<String, dynamic>? matchExisting;
+      if (existingSessions.isNotEmpty) {
+        matchExisting = existingSessions.firstWhere(
+          (s) => s['slot'] == i || s['code'] == code,
+          orElse: () => {},
+        );
+      }
+
+      final bool isSelected = isEditing
+          ? (matchExisting != null && matchExisting.isNotEmpty)
+          : true; // Default all selected for comprehensive multi-paper exams, or user can click 1-session preset
+
+      final hasExistingName = matchExisting != null &&
+          matchExisting.containsKey('name') &&
+          matchExisting['name'] != null &&
+          matchExisting['name'].toString().isNotEmpty;
+
+      final defaultName = hasExistingName
+          ? matchExisting['name'].toString()
+          : (isEditing && existing['subject'] != null && i == 1 && existingSessions.isEmpty
+              ? existing['subject'].toString()
+              : _getDefaultSessionName(i));
+
+      final defaultDesc = matchExisting != null ? (matchExisting['description']?.toString() ?? '') : '';
+      final defaultMax = (matchExisting != null ? (matchExisting['max_marks'] as num?)?.toDouble() : null) ??
+          (isEditing ? ((existing['max_marks'] as num?)?.toDouble() ?? 25.0) : 25.0);
+      final defaultPass = (matchExisting != null ? (matchExisting['passing_marks'] as num?)?.toDouble() : null) ??
+          (isEditing ? ((existing['passing_marks'] as num?)?.toDouble() ?? 10.0) : 10.0);
+
+      slotDrafts.add(
+        _SessionSlotDraft(
+          slot: i,
+          code: code,
+          isSelected: isSelected,
+          nameCtrl: TextEditingController(text: defaultName),
+          descCtrl: TextEditingController(text: defaultDesc),
+          maxMarksCtrl: TextEditingController(text: defaultMax.toString().replaceAll('.0', '')),
+          passMarksCtrl: TextEditingController(text: defaultPass.toString().replaceAll('.0', '')),
+        ),
+      );
+    }
+
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlgState) {
+          final selectedSlots = slotDrafts.where((s) => s.isSelected).toList();
+          final int selectedCount = selectedSlots.length;
+
+          // Compute live total max marks and passing marks
+          double liveTotalMax = 0;
+          double liveTotalPass = 0;
+          for (final s in selectedSlots) {
+            liveTotalMax += double.tryParse(s.maxMarksCtrl.text.trim()) ?? 0.0;
+            liveTotalPass += double.tryParse(s.passMarksCtrl.text.trim()) ?? 0.0;
+          }
+
+          return AlertDialog(
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            titlePadding: const EdgeInsets.fromLTRB(20, 16, 20, 12),
+            contentPadding: const EdgeInsets.symmetric(horizontal: 20),
+            actionsPadding: const EdgeInsets.fromLTRB(20, 12, 20, 16),
+            title: Row(
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFEFF6FF),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: const Icon(Icons.assignment_add, color: Color(0xFF1E40AF), size: 20),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    isEditing ? 'Edit Assessment' : 'Create New Assessment',
+                    style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+                  ),
+                ),
+                IconButton(
+                  icon: const Icon(Icons.close_rounded, size: 20, color: Colors.blueGrey),
+                  onPressed: () => Navigator.pop(ctx),
+                  tooltip: 'Close',
+                ),
+              ],
+            ),
+            content: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 780, maxHeight: 680),
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    // ==========================================
+                    // 1. BASIC DETAILS: Title, Date, Description
+                    // ==========================================
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        // Assessment Title
+                        Expanded(
+                          flex: 3,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Text('Assessment Title *', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF1E293B))),
+                              const SizedBox(height: 6),
+                              TextField(
+                                controller: titleController,
+                                decoration: InputDecoration(
+                                  hintText: 'e.g. FA-1 Exam, Unit Test 1, Term 1 Final Exam',
+                                  contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+                                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 14),
+                        // Assessment Date
+                        Expanded(
+                          flex: 2,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Text('Assessment Date *', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF1E293B))),
+                              const SizedBox(height: 6),
+                              InkWell(
+                                onTap: () async {
+                                  final now = DateTime.now();
+                                  final firstDate = batchStart ?? DateTime(now.year - 1);
+                                  final lastDate = batchEnd ?? DateTime(now.year + 2);
+                                  final picked = await showDatePicker(
+                                    context: ctx,
+                                    initialDate: selectedDate.isBefore(firstDate)
+                                        ? firstDate
+                                        : (selectedDate.isAfter(lastDate) ? lastDate : selectedDate),
+                                    firstDate: firstDate,
+                                    lastDate: lastDate,
+                                  );
+                                  if (picked != null) {
+                                    setDlgState(() => selectedDate = picked);
+                                  }
+                                },
+                                borderRadius: BorderRadius.circular(8),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                                  decoration: BoxDecoration(
+                                    border: Border.all(color: Colors.grey.shade400),
+                                    borderRadius: BorderRadius.circular(8),
+                                    color: Colors.white,
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      const Icon(Icons.calendar_today_rounded, size: 15, color: Color(0xFF1E40AF)),
+                                      const SizedBox(width: 8),
+                                      Text(
+                                        _formatDate(selectedDate),
+                                        style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF0F172A)),
+                                      ),
+                                      const Spacer(),
+                                      const Icon(Icons.arrow_drop_down_rounded, color: Colors.grey),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+
+                    // Overall Description / Instructions
+                    const Text('Description / Instructions (Optional)', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF1E293B))),
+                    const SizedBox(height: 6),
+                    TextField(
+                      controller: descController,
+                      decoration: InputDecoration(
+                        hintText: 'e.g. Conducted during regular sessions. Comprehensive exam covering syllabus.',
+                        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                      ),
+                    ),
+                    const SizedBox(height: 18),
+
+                    // ==========================================
+                    // 2. SESSION SELECTION (Min 1, Max Daily Sessions)
+                    // ==========================================
+                    Container(
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF8FAFC),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: const Color(0xFFE2E8F0)),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              const Icon(Icons.view_agenda_rounded, size: 16, color: Color(0xFF1E40AF)),
+                              const SizedBox(width: 6),
+                              const Text(
+                                'Sessions / Papers for this Test',
+                                style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: Color(0xFF0F172A)),
+                              ),
+                              const Spacer(),
+                              // Quick Presets
+                              TextButton.icon(
+                                icon: const Icon(Icons.check_box_outline_blank_rounded, size: 14),
+                                label: const Text('Single (S1)', style: TextStyle(fontSize: 11)),
+                                onPressed: () {
+                                  setDlgState(() {
+                                    for (int i = 0; i < slotDrafts.length; i++) {
+                                      slotDrafts[i].isSelected = (i == 0);
+                                    }
+                                  });
+                                },
+                              ),
+                              const SizedBox(width: 4),
+                              TextButton.icon(
+                                icon: const Icon(Icons.select_all_rounded, size: 14),
+                                label: Text('All ($maxSlots Sessions)', style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
+                                onPressed: () {
+                                  setDlgState(() {
+                                    for (final s in slotDrafts) {
+                                      s.isSelected = true;
+                                    }
+                                  });
+                                },
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            'Choose how many session papers to conduct (Min 1, Max $maxSlots). You can customize the name, syllabus description, and maximum marks for each paper below.',
+                            style: TextStyle(fontSize: 11, color: Colors.blueGrey.shade600),
+                          ),
+                          const SizedBox(height: 10),
+
+                          // Slot Selection Toggle Chips
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 6,
+                            children: slotDrafts.map((slot) {
+                              final isSel = slot.isSelected;
+                              return FilterChip(
+                                label: Text(slot.code, style: const TextStyle(fontSize: 12)),
+                                selected: isSel,
+                                selectedColor: const Color(0xFF1E40AF),
+                                backgroundColor: Colors.white,
+                                side: BorderSide(color: isSel ? const Color(0xFF1E40AF) : Colors.grey.shade300),
+                                labelStyle: TextStyle(
+                                  color: isSel ? Colors.white : const Color(0xFF1E293B),
+                                  fontWeight: isSel ? FontWeight.bold : FontWeight.normal,
+                                ),
+                                onSelected: (val) {
+                                  if (!val && selectedSlots.length <= 1) {
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      const SnackBar(content: Text('At least 1 session slot must be selected for the test.')),
+                                    );
+                                    return;
+                                  }
+                                  setDlgState(() => slot.isSelected = val);
+                                },
+                              );
+                            }).toList(),
+                          ),
+                          const SizedBox(height: 12),
+
+                          // Selected Slots Configurations List
+                          Column(
+                            children: slotDrafts.where((s) => s.isSelected).map((slot) {
+                              return Container(
+                                margin: const EdgeInsets.only(bottom: 8),
+                                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                                decoration: BoxDecoration(
+                                  color: Colors.white,
+                                  borderRadius: BorderRadius.circular(8),
+                                  border: Border.all(color: Colors.grey.shade200),
+                                ),
+                                child: Row(
+                                  children: [
+                                    // Slot Pill
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                      decoration: BoxDecoration(
+                                        color: const Color(0xFFEFF6FF),
+                                        borderRadius: BorderRadius.circular(6),
+                                        border: Border.all(color: const Color(0xFFBFDBFE)),
+                                      ),
+                                      child: Text(
+                                        slot.code,
+                                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 11, color: Color(0xFF1E40AF)),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 10),
+                                    // Paper / Subject Name (Editable)
+                                    Expanded(
+                                      flex: 3,
+                                      child: TextField(
+                                        controller: slot.nameCtrl,
+                                        decoration: const InputDecoration(
+                                          isDense: true,
+                                          labelText: 'Paper / Subject Name',
+                                          hintText: 'e.g. English, Maths, S1 Theory',
+                                          contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                          border: OutlineInputBorder(),
+                                        ),
+                                        onChanged: (_) => setDlgState(() {}),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    // Description / Syllabus
+                                    Expanded(
+                                      flex: 3,
+                                      child: TextField(
+                                        controller: slot.descCtrl,
+                                        decoration: const InputDecoration(
+                                          isDense: true,
+                                          labelText: 'Syllabus / Notes',
+                                          hintText: 'e.g. Chapters 1-4, Grammar',
+                                          contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                          border: OutlineInputBorder(),
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    // Max Marks
+                                    SizedBox(
+                                      width: 85,
+                                      child: TextField(
+                                        controller: slot.maxMarksCtrl,
+                                        keyboardType: TextInputType.number,
+                                        decoration: const InputDecoration(
+                                          isDense: true,
+                                          labelText: 'Max Marks',
+                                          hintText: '25',
+                                          contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                                          border: OutlineInputBorder(),
+                                        ),
+                                        onChanged: (_) => setDlgState(() {}),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    // Pass Marks
+                                    SizedBox(
+                                      width: 85,
+                                      child: TextField(
+                                        controller: slot.passMarksCtrl,
+                                        keyboardType: TextInputType.number,
+                                        decoration: const InputDecoration(
+                                          isDense: true,
+                                          labelText: 'Pass Marks',
+                                          hintText: '10',
+                                          contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                                          border: OutlineInputBorder(),
+                                        ),
+                                        onChanged: (_) => setDlgState(() {}),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              );
+                            }).toList(),
+                          ),
+
+                          // Live Summary Indicator
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFEFF6FF),
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Row(
+                              children: [
+                                const Icon(Icons.info_outline_rounded, size: 15, color: Color(0xFF1E40AF)),
+                                const SizedBox(width: 6),
+                                Text(
+                                  'Test Summary: $selectedCount Paper${selectedCount > 1 ? "s" : ""} Selected  •  Total Maximum Marks: ${liveTotalMax.toStringAsFixed(0)}  •  Total Passing Marks: ${liveTotalPass.toStringAsFixed(0)}',
+                                  style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFF1E40AF)),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 18),
+
+                    // ==========================================
+                    // 3. CUSTOM GRADING SCALE & PASS/FAIL CRITERIA
+                    // ==========================================
+                    Container(
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF8FAFC),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: const Color(0xFFE2E8F0)),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              const Icon(Icons.grade_rounded, size: 16, color: Color(0xFF7C3AED)),
+                              const SizedBox(width: 6),
+                              const Text(
+                                'Grading Scale & Pass/Fail Criteria',
+                                style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: Color(0xFF0F172A)),
+                              ),
+                              const Spacer(),
+                              // Reset Scale Button
+                              TextButton.icon(
+                                icon: const Icon(Icons.refresh_rounded, size: 14),
+                                label: const Text('Reset to Standard', style: TextStyle(fontSize: 11)),
+                                onPressed: () {
+                                  setDlgState(() {
+                                    gradeTiers = _getDefaultGradeTiers();
+                                    failBelowPct = 40.0;
+                                    failBelowController.text = '40';
+                                  });
+                                },
+                              ),
+                              const SizedBox(width: 4),
+                              // Add Tier Button
+                              ElevatedButton.icon(
+                                icon: const Icon(Icons.add, size: 14),
+                                label: const Text('Add Tier', style: TextStyle(fontSize: 11)),
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: const Color(0xFF7C3AED),
+                                  foregroundColor: Colors.white,
+                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
+                                ),
+                                onPressed: () {
+                                  setDlgState(() {
+                                    gradeTiers.add({
+                                      'letter': 'B',
+                                      'modifier': '',
+                                      'min_pct': 50.0,
+                                      'max_pct': 59.99,
+                                      'is_passed': true,
+                                    });
+                                  });
+                                },
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            'Define percentage ranges for letter grades (O, A, B, etc.) with +, -, or none. Define the overall pass/fail percentage threshold.',
+                            style: TextStyle(fontSize: 11, color: Colors.blueGrey.shade600),
+                          ),
+                          const SizedBox(height: 10),
+
+                          // Pass/Fail Condition Banner
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                            decoration: BoxDecoration(
+                              color: Colors.amber.shade50,
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(color: Colors.amber.shade200),
+                            ),
+                            child: Row(
+                              children: [
+                                const Icon(Icons.rule_rounded, size: 16, color: Color(0xFF92400E)),
+                                const SizedBox(width: 8),
+                                const Text(
+                                  'Pass / Fail Threshold: ',
+                                  style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFF92400E)),
+                                ),
+                                const Text('Fail student if overall score is below ', style: TextStyle(fontSize: 11)),
+                                SizedBox(
+                                  width: 55,
+                                  height: 30,
+                                  child: TextField(
+                                    controller: failBelowController,
+                                    keyboardType: TextInputType.number,
+                                    style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                                    decoration: const InputDecoration(
+                                      isDense: true,
+                                      contentPadding: EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+                                      border: OutlineInputBorder(),
+                                    ),
+                                    onChanged: (val) {
+                                      final v = double.tryParse(val.trim());
+                                      if (v != null) {
+                                        setDlgState(() => failBelowPct = v);
+                                      }
+                                    },
+                                  ),
+                                ),
+                                const Text(' %', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(height: 10),
+
+                          // Grade Tiers Rows
+                          Column(
+                            children: gradeTiers.asMap().entries.map((entry) {
+                              final idx = entry.key;
+                              final tier = entry.value;
+                              final letter = (tier['letter'] ?? 'A').toString();
+                              final modifier = (tier['modifier'] ?? '').toString();
+                              final min = (tier['min_pct'] as num?)?.toDouble() ?? 0.0;
+                              final max = (tier['max_pct'] as num?)?.toDouble() ?? 100.0;
+                              final bool isPassTier = min >= failBelowPct;
+
+                              return Container(
+                                margin: const EdgeInsets.only(bottom: 6),
+                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                decoration: BoxDecoration(
+                                  color: Colors.white,
+                                  borderRadius: BorderRadius.circular(8),
+                                  border: Border.all(color: Colors.grey.shade200),
+                                ),
+                                child: Row(
+                                  children: [
+                                    // Alphabet Selector
+                                    SizedBox(
+                                      width: 65,
+                                      child: DropdownButtonFormField<String>(
+                                        initialValue: ['O', 'A', 'B', 'C', 'D', 'E', 'F'].contains(letter) ? letter : 'A',
+                                        decoration: const InputDecoration(
+                                          isDense: true,
+                                          labelText: 'Grade',
+                                          contentPadding: EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+                                          border: OutlineInputBorder(),
+                                        ),
+                                        items: ['O', 'A', 'B', 'C', 'D', 'E', 'F'].map((l) {
+                                          return DropdownMenuItem(value: l, child: Text(l, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12)));
+                                        }).toList(),
+                                        onChanged: (val) {
+                                          if (val != null) setDlgState(() => tier['letter'] = val);
+                                        },
+                                      ),
+                                    ),
+                                    const SizedBox(width: 6),
+                                    // Modifier Selector (+, -, none)
+                                    SizedBox(
+                                      width: 75,
+                                      child: DropdownButtonFormField<String>(
+                                        initialValue: modifier,
+                                        decoration: const InputDecoration(
+                                          isDense: true,
+                                          labelText: 'Modifier',
+                                          contentPadding: EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+                                          border: OutlineInputBorder(),
+                                        ),
+                                        items: const [
+                                          DropdownMenuItem(value: '', child: Text('None', style: TextStyle(fontSize: 11))),
+                                          DropdownMenuItem(value: '+', child: Text('+ (Plus)', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 11, color: Colors.green))),
+                                          DropdownMenuItem(value: '-', child: Text('- (Minus)', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 11, color: Colors.orange))),
+                                        ],
+                                        onChanged: (val) {
+                                          if (val != null) setDlgState(() => tier['modifier'] = val);
+                                        },
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    // Preview Badge
+                                    Container(
+                                      width: 42,
+                                      alignment: Alignment.center,
+                                      padding: const EdgeInsets.symmetric(vertical: 4),
+                                      decoration: BoxDecoration(
+                                        color: const Color(0xFFF3E8FF),
+                                        borderRadius: BorderRadius.circular(6),
+                                        border: Border.all(color: const Color(0xFFDDD6FE)),
+                                      ),
+                                      child: Text(
+                                        '$letter$modifier',
+                                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: Color(0xFF7C3AED)),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 12),
+                                    // Min Percentage %
+                                    const Text('From ', style: TextStyle(fontSize: 11, color: Colors.blueGrey)),
+                                    SizedBox(
+                                      width: 55,
+                                      height: 32,
+                                      child: TextFormField(
+                                        initialValue: min.toStringAsFixed(0),
+                                        keyboardType: TextInputType.number,
+                                        style: const TextStyle(fontSize: 12),
+                                        decoration: const InputDecoration(
+                                          isDense: true,
+                                          contentPadding: EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+                                          border: OutlineInputBorder(),
+                                        ),
+                                        onChanged: (v) {
+                                          final val = double.tryParse(v.trim());
+                                          if (val != null) tier['min_pct'] = val;
+                                        },
+                                      ),
+                                    ),
+                                    const Text(' %   To ', style: TextStyle(fontSize: 11, color: Colors.blueGrey)),
+                                    // Max Percentage %
+                                    SizedBox(
+                                      width: 55,
+                                      height: 32,
+                                      child: TextFormField(
+                                        initialValue: max.toStringAsFixed(0),
+                                        keyboardType: TextInputType.number,
+                                        style: const TextStyle(fontSize: 12),
+                                        decoration: const InputDecoration(
+                                          isDense: true,
+                                          contentPadding: EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+                                          border: OutlineInputBorder(),
+                                        ),
+                                        onChanged: (v) {
+                                          final val = double.tryParse(v.trim());
+                                          if (val != null) tier['max_pct'] = val;
+                                        },
+                                      ),
+                                    ),
+                                    const Text(' %', style: TextStyle(fontSize: 11, color: Colors.blueGrey)),
+                                    const Spacer(),
+                                    // Pass / Fail badge
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                      decoration: BoxDecoration(
+                                        color: isPassTier ? Colors.green.shade50 : Colors.red.shade50,
+                                        borderRadius: BorderRadius.circular(4),
+                                        border: Border.all(color: isPassTier ? Colors.green.shade200 : Colors.red.shade200),
+                                      ),
+                                      child: Text(
+                                        isPassTier ? 'PASS' : 'FAIL',
+                                        style: TextStyle(
+                                          fontSize: 10,
+                                          fontWeight: FontWeight.bold,
+                                          color: isPassTier ? Colors.green.shade800 : Colors.red.shade800,
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    // Delete Tier Button
+                                    IconButton(
+                                      icon: const Icon(Icons.delete_outline_rounded, size: 16, color: Colors.red),
+                                      onPressed: gradeTiers.length > 1
+                                          ? () => setDlgState(() => gradeTiers.removeAt(idx))
+                                          : null,
+                                      tooltip: 'Delete Tier',
+                                    ),
+                                  ],
+                                ),
+                              );
+                            }).toList(),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+
+                    // ==========================================
+                    // 4. LEVEL / BELT PROMOTION (Optional)
+                    // ==========================================
+                    if (_levels.isNotEmpty) ...[
+                      const Text('Promote to Next Level / Belt (Optional)', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF1E293B))),
+                      const SizedBox(height: 6),
+                      DropdownButtonFormField<String?>(
+                        initialValue: selectedLevelId,
+                        decoration: InputDecoration(
+                          contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                        ),
+                        items: [
+                          const DropdownMenuItem(value: null, child: Text('None (No level promotion)', style: TextStyle(fontSize: 12))),
+                          ..._levels.map((lvl) {
+                            return DropdownMenuItem(
+                              value: lvl['id']?.toString(),
+                              child: Row(
+                                children: [
+                                  const Icon(Icons.military_tech_rounded, size: 16, color: Color(0xFFD97706)),
+                                  const SizedBox(width: 6),
+                                  Text(lvl['name'] ?? 'Level', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                                ],
+                              ),
+                            );
+                          }),
+                        ],
+                        onChanged: (val) => setDlgState(() => selectedLevelId = val),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Cancel'),
+              ),
+              ElevatedButton(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFF1E40AF),
+                  foregroundColor: Colors.white,
+                  padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 11),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                ),
+                onPressed: () async {
+                  final title = titleController.text.trim();
+                  if (title.isEmpty) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Please enter an assessment title')),
+                    );
+                    return;
+                  }
+
+                  if (selectedSlots.isEmpty) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Please select at least 1 session slot')),
+                    );
+                    return;
+                  }
+
+                  // Build sessions_config JSON
+                  final List<Map<String, dynamic>> sessionsConfigPayload = [];
+                  for (final s in selectedSlots) {
+                    final name = s.nameCtrl.text.trim().isNotEmpty ? s.nameCtrl.text.trim() : s.code;
+                    final maxM = double.tryParse(s.maxMarksCtrl.text.trim()) ?? 25.0;
+                    final passM = double.tryParse(s.passMarksCtrl.text.trim()) ?? 10.0;
+                    sessionsConfigPayload.add({
+                      'slot': s.slot,
+                      'code': s.code,
+                      'name': name,
+                      'description': s.descCtrl.text.trim(),
+                      'max_marks': maxM,
+                      'passing_marks': passM,
+                    });
+                  }
+
+                  final gradeTiersPayload = {
+                    'fail_below': failBelowPct,
+                    'tiers': gradeTiers,
+                  };
+
+                  // Fallback subject text for backwards compatibility
+                  final String subjectSummary = selectedSlots.length == 1
+                      ? sessionsConfigPayload.first['name']
+                      : 'All Sessions (${selectedSlots.length} Papers)';
+
+                  final payload = {
+                    'organization_id': widget.organization['id'],
+                    'batch_id': widget.batch['id'],
+                    'title': title,
+                    'subject': subjectSummary,
+                    'description': descController.text.trim().isNotEmpty ? descController.text.trim() : null,
+                    'assessment_date': selectedDate.toIso8601String().split('T')[0],
+                    'scoring_type': 'marks',
+                    'max_marks': liveTotalMax > 0 ? liveTotalMax : 100.0,
+                    'passing_marks': liveTotalPass > 0 ? liveTotalPass : 40.0,
+                    'sessions_config': sessionsConfigPayload,
+                    'grade_tiers': gradeTiersPayload,
+                    'promotes_to_level_id': selectedLevelId,
+                  };
+
+                  Navigator.pop(ctx);
+                  setState(() => _isLoading = true);
+
+                  try {
+                    if (isEditing) {
+                      await supabase.from('assessments').update(payload).eq('id', existing['id']);
+                    } else {
+                      payload['status'] = 'draft';
+                      payload['is_finalised'] = false;
+                      await supabase.from('assessments').insert(payload);
+                    }
+                    await _fetchData();
+                    widget.onAssessmentsChanged?.call();
+                    if (mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text(isEditing ? 'Assessment updated successfully!' : 'Assessment created successfully!'),
+                          backgroundColor: Colors.green,
+                        ),
+                      );
+                    }
+                  } catch (e) {
+                    debugPrint('Error saving assessment: $e');
+                    if (mounted) {
+                      setState(() => _isLoading = false);
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(content: Text('Failed to save assessment: $e'), backgroundColor: Colors.red),
+                      );
+                    }
+                  }
+                },
+                child: Text(isEditing ? 'Update Assessment' : 'Create Assessment', style: const TextStyle(fontWeight: FontWeight.bold)),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  // ==========================================
+  // DELETE ASSESSMENT
+  // ==========================================
+  void _deleteAssessment(Map<String, dynamic> assessment) {
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Delete Assessment'),
+        content: Text('Are you sure you want to delete "${assessment['title']}"? All student scores for this test will also be deleted.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.red, foregroundColor: Colors.white),
+            onPressed: () async {
+              Navigator.pop(ctx);
+              setState(() => _isLoading = true);
+              try {
+                final id = assessment['id'];
+                await supabase.from('assessment_results').delete().eq('assessment_id', id);
+                await supabase.from('assessments').delete().eq('id', id);
+                await _fetchData();
+                widget.onAssessmentsChanged?.call();
+                if (mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Assessment deleted'), backgroundColor: Colors.green),
+                  );
+                }
+              } catch (e) {
+                if (mounted) {
+                  setState(() => _isLoading = false);
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text('Delete failed: $e'), backgroundColor: Colors.red),
+                  );
+                }
+              }
+            },
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ==========================================
+  // TOGGLE FINALISED / CONDUCTED
+  // ==========================================
+  Future<void> _toggleFinalised(Map<String, dynamic> assessment, bool isFinalised) async {
+    try {
+      await supabase.from('assessments').update({
+        'is_finalised': isFinalised,
+        'status': isFinalised ? 'finalised' : 'draft',
+      }).eq('id', assessment['id']);
+
+      await _fetchData();
+      widget.onAssessmentsChanged?.call();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(isFinalised
+                ? 'Assessment finalised! Now visible in Attendance & Reports.'
+                : 'Assessment reverted to draft mode.'),
+            backgroundColor: isFinalised ? Colors.green : Colors.orange,
+          ),
+        );
+      }
+    } catch (e) {
+      debugPrint('Error toggling assessment status: $e');
+    }
+  }
+
+  // ==========================================
+  // MARKSHEET & GRADING SHEET (FULL MODAL)
+  // ==========================================
+  void _openGradingSheet(Map<String, dynamic> assessment) {
+    final rawResults = List<Map<String, dynamic>>.from(assessment['assessment_results'] ?? []);
+    final double overallMaxMarks = (assessment['max_marks'] as num?)?.toDouble() ?? 100.0;
+    final double overallPassMarks = (assessment['passing_marks'] as num?)?.toDouble() ?? 40.0;
+
+    // Parse sessions_config
+    List<Map<String, dynamic>> sessions = [];
+    if (assessment['sessions_config'] != null && assessment['sessions_config'] is List) {
+      sessions = List<Map<String, dynamic>>.from(
+        (assessment['sessions_config'] as List).map((e) => Map<String, dynamic>.from(e as Map)),
+      );
+    }
+    // Fallback if legacy single session
+    if (sessions.isEmpty) {
+      sessions = [
+        {
+          'slot': 1,
+          'code': 'S1',
+          'name': assessment['subject'] ?? 'Paper',
+          'description': '',
+          'max_marks': overallMaxMarks,
+          'passing_marks': overallPassMarks,
+        }
+      ];
+    }
+
+    // Parse grade tiers
+    List<Map<String, dynamic>> gradeTiers = [];
+    double failBelowPct = 40.0;
+    if (assessment['grade_tiers'] != null) {
+      final raw = assessment['grade_tiers'];
+      if (raw is Map && raw['tiers'] is List) {
+        gradeTiers = List<Map<String, dynamic>>.from(
+          (raw['tiers'] as List).map((e) => Map<String, dynamic>.from(e as Map)),
+        );
+        if (raw['fail_below'] != null) {
+          failBelowPct = (raw['fail_below'] as num).toDouble();
+        }
+      } else if (raw is List) {
+        gradeTiers = List<Map<String, dynamic>>.from(
+          raw.map((e) => Map<String, dynamic>.from(e as Map)),
+        );
+      }
+    }
+    if (gradeTiers.isEmpty) {
+      gradeTiers = _getDefaultGradeTiers();
+    }
+
+    // Map studentId -> existing result
+    final resultMap = <String, Map<String, dynamic>>{};
+    for (final r in rawResults) {
+      final sId = r['student_id']?.toString();
+      if (sId != null) resultMap[sId] = Map<String, dynamic>.from(r);
+    }
+
+    // Controllers map: studentId -> sessionCode -> TextEditingController
+    final Map<String, Map<String, TextEditingController>> sessionMarksControllers = {};
+    final Map<String, TextEditingController> remarksControllers = {};
+
+    for (final st in _students) {
+      final sId = st['id']?.toString() ?? '';
+      final existingResult = resultMap[sId];
+      final sessionScores = existingResult?['session_scores'] is Map
+          ? Map<String, dynamic>.from(existingResult!['session_scores'] as Map)
+          : <String, dynamic>{};
+
+      sessionMarksControllers[sId] = {};
+      for (final sess in sessions) {
+        final code = sess['code']?.toString() ?? 'S1';
+        dynamic existingMark;
+        if (sessionScores.containsKey(code)) {
+          existingMark = sessionScores[code]?['marks'];
+        } else if (sessions.length == 1 && existingResult?['marks_obtained'] != null) {
+          existingMark = existingResult!['marks_obtained'];
+        }
+
+        sessionMarksControllers[sId]![code] = TextEditingController(
+          text: existingMark != null
+              ? existingMark.toString().replaceAll('.00', '').replaceAll('.0', '')
+              : '',
+        );
+      }
+
+      remarksControllers[sId] = TextEditingController(
+        text: existingResult?['teacher_remarks']?.toString() ?? '',
+      );
+    }
+
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (sheetContext) => StatefulBuilder(
+        builder: (sheetContext, setSheetState) {
+          // Re-calculate totals, ranks, percentages, and summary metrics
+          final studentTotalMarks = <String, double>{};
+          final studentPassedMap = <String, bool>{};
+          final studentGradeMap = <String, String>{};
+
+          for (final st in _students) {
+            final sId = st['id']?.toString() ?? '';
+            final controllers = sessionMarksControllers[sId];
+            if (controllers == null) continue;
+
+            double sum = 0;
+            bool hasAnyMark = false;
+
+            for (final sess in sessions) {
+              final code = sess['code']?.toString() ?? 'S1';
+              final txt = controllers[code]?.text.trim() ?? '';
+              final val = double.tryParse(txt);
+              if (val != null) {
+                sum += val;
+                hasAnyMark = true;
+              }
+            }
+
+            if (hasAnyMark) {
+              studentTotalMarks[sId] = sum;
+              final pct = overallMaxMarks > 0 ? (sum / overallMaxMarks * 100) : 0.0;
+              final gradeRes = _computeGradeForPercentage(pct, gradeTiers, failBelowPct);
+              studentGradeMap[sId] = gradeRes['grade'] as String;
+              studentPassedMap[sId] = gradeRes['is_passed'] as bool;
+            }
+          }
+
+          // Sort for ranking by total marks descending
+          final sortedStudentIds = studentTotalMarks.keys.toList()
+            ..sort((a, b) => (studentTotalMarks[b] ?? 0).compareTo(studentTotalMarks[a] ?? 0));
+
+          final Map<String, int> rankMap = {};
+          int curRank = 1;
+          for (var i = 0; i < sortedStudentIds.length; i++) {
+            if (i > 0 && (studentTotalMarks[sortedStudentIds[i]] ?? 0) < (studentTotalMarks[sortedStudentIds[i - 1]] ?? 0)) {
+              curRank = i + 1;
+            }
+            rankMap[sortedStudentIds[i]] = curRank;
+          }
+
+          final gradedCount = studentTotalMarks.length;
+          final totalStudents = _students.length;
+          final passCount = studentPassedMap.values.where((p) => p == true).length;
+          final failCount = gradedCount - passCount;
+          final avgScore = gradedCount > 0
+              ? (studentTotalMarks.values.reduce((a, b) => a + b) / gradedCount)
+              : 0.0;
+          final highMark = gradedCount > 0 ? studentTotalMarks.values.reduce((a, b) => a > b ? a : b) : 0.0;
+          final lowMark = gradedCount > 0 ? studentTotalMarks.values.reduce((a, b) => a < b ? a : b) : 0.0;
+          final isFinalised = assessment['is_finalised'] == true;
+
+          return Dialog(
+            insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 20),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            child: Container(
+              width: 1200,
+              height: 780,
+              padding: const EdgeInsets.all(22),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  // 1. Marksheet Header
+                  Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(8),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFEFF6FF),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: const Icon(Icons.fact_check_rounded, color: Color(0xFF1E40AF), size: 22),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Text(
+                                  '${assessment['title']} — Marksheet',
+                                  style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+                                ),
+                                const SizedBox(width: 8),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFFEFF6FF),
+                                    borderRadius: BorderRadius.circular(6),
+                                    border: Border.all(color: const Color(0xFFBFDBFE)),
+                                  ),
+                                  child: Text(
+                                    '${sessions.length} Paper${sessions.length > 1 ? "s" : ""}',
+                                    style: const TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Color(0xFF1E40AF)),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              'Date: ${assessment['assessment_date']}  •  Total Max Marks: $overallMaxMarks  •  Pass Mark: $overallPassMarks (${failBelowPct.toStringAsFixed(0)}%)',
+                              style: TextStyle(fontSize: 12, color: Colors.blueGrey.shade700),
+                            ),
+                          ],
+                        ),
+                      ),
+                      // Finalised status badge
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                        decoration: BoxDecoration(
+                          color: isFinalised ? Colors.green.shade50 : Colors.amber.shade50,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: isFinalised ? Colors.green.shade300 : Colors.amber.shade300),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(isFinalised ? Icons.check_circle_rounded : Icons.pending_rounded,
+                                size: 14, color: isFinalised ? Colors.green.shade800 : Colors.amber.shade900),
+                            const SizedBox(width: 6),
+                            Text(
+                              isFinalised ? 'Finalised & Published' : 'Draft / In Progress',
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.bold,
+                                color: isFinalised ? Colors.green.shade900 : Colors.amber.shade900,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      IconButton(
+                        onPressed: () => Navigator.pop(sheetContext),
+                        icon: const Icon(Icons.close_rounded),
+                        tooltip: 'Close without saving',
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 14),
+
+                  // 2. Real-time Summary KPI Bar
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFF8FAFC),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: Colors.blueGrey.shade100),
+                    ),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceAround,
+                      children: [
+                        _buildSheetKpi('Graded Progress', '$gradedCount / $totalStudents', Icons.people_alt_rounded, const Color(0xFF1E40AF)),
+                        _buildSheetKpi('Class Average', gradedCount > 0 ? '${avgScore.toStringAsFixed(1)} / $overallMaxMarks (${(avgScore / overallMaxMarks * 100).toStringAsFixed(0)}%)' : '-', Icons.analytics_rounded, const Color(0xFF0F766E)),
+                        _buildSheetKpi('Passed / Failed', gradedCount > 0 ? '$passCount Pass • $failCount Fail' : '-', Icons.verified_rounded, Colors.green.shade700),
+                        _buildSheetKpi('Highest Score', gradedCount > 0 ? '${highMark.toStringAsFixed(1)} / $overallMaxMarks' : '-', Icons.trending_up_rounded, const Color(0xFF7C3AED)),
+                        _buildSheetKpi('Lowest Score', gradedCount > 0 ? '${lowMark.toStringAsFixed(1)} / $overallMaxMarks' : '-', Icons.trending_down_rounded, Colors.blueGrey.shade700),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+
+                  // 3. Marksheet Table (Horizontally Scrollable Matrix)
+                  Expanded(
+                    child: Container(
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: Colors.grey.shade200),
+                      ),
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(10),
+                        child: SingleChildScrollView(
+                          scrollDirection: Axis.horizontal,
+                          child: SizedBox(
+                            width: 500.0 + (sessions.length * 115.0) + 480.0,
+                            child: Column(
+                              children: [
+                                // Table Header Row
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                                  color: const Color(0xFFF1F5F9),
+                                  child: Row(
+                                    children: [
+                                      const SizedBox(width: 60, child: Text('Roll #', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 11, color: Color(0xFF1E293B)))),
+                                      const SizedBox(width: 180, child: Text('Student Name', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 11, color: Color(0xFF1E293B)))),
+                                      // Dynamic Session Paper Columns
+                                      ...sessions.map((sess) {
+                                        final code = sess['code'] ?? 'S1';
+                                        final name = sess['name'] ?? code;
+                                        final max = sess['max_marks'] ?? 25;
+                                        return SizedBox(
+                                          width: 115,
+                                          child: Column(
+                                            crossAxisAlignment: CrossAxisAlignment.start,
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              Text(name, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 11, color: Color(0xFF1E40AF)), overflow: TextOverflow.ellipsis),
+                                              Text('Max: $max', style: TextStyle(fontSize: 10, color: Colors.blueGrey.shade600)),
+                                            ],
+                                          ),
+                                        );
+                                      }),
+                                      const SizedBox(width: 105, child: Text('Total Marks', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 11, color: Color(0xFF1E293B)))),
+                                      const SizedBox(width: 75, child: Text('Percentage', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 11, color: Color(0xFF1E293B)))),
+                                      const SizedBox(width: 65, child: Text('Grade', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 11, color: Color(0xFF1E293B)))),
+                                      const SizedBox(width: 75, child: Text('Result', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 11, color: Color(0xFF1E293B)))),
+                                      const SizedBox(width: 55, child: Text('Rank', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 11, color: Color(0xFF1E293B)))),
+                                      const SizedBox(width: 180, child: Text('Teacher Remarks', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 11, color: Color(0xFF1E293B)))),
+                                    ],
+                                  ),
+                                ),
+                                const Divider(height: 1),
+                                // Students Rows
+                                Expanded(
+                                  child: ListView.separated(
+                                    itemCount: _students.length,
+                                    separatorBuilder: (c, i) => const Divider(height: 1),
+                                    itemBuilder: (context, idx) {
+                                      final st = _students[idx];
+                                      final sId = st['id']?.toString() ?? '';
+                                      final roll = st['roll_number']?.toString() ?? '-';
+                                      final name = st['full_name']?.toString() ?? 'Student';
+                                      final rank = rankMap[sId];
+
+                                      final tot = studentTotalMarks[sId];
+                                      final bool isGraded = tot != null;
+                                      final bool isPassed = studentPassedMap[sId] == true;
+                                      final String grade = studentGradeMap[sId] ?? '-';
+                                      final double pct = isGraded && overallMaxMarks > 0 ? (tot / overallMaxMarks * 100) : 0.0;
+
+                                      return Container(
+                                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 7),
+                                        color: idx.isEven ? Colors.white : const Color(0xFFF9FAFB),
+                                        child: Row(
+                                          children: [
+                                            // Roll #
+                                            SizedBox(
+                                              width: 60,
+                                              child: Text(
+                                                roll,
+                                                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: Color(0xFF1E40AF)),
+                                              ),
+                                            ),
+                                            // Student Avatar & Name
+                                            SizedBox(
+                                              width: 180,
+                                              child: Row(
+                                                children: [
+                                                  CircleAvatar(
+                                                    radius: 13,
+                                                    backgroundColor: Colors.blueGrey.shade100,
+                                                    child: Text(
+                                                      name.isNotEmpty ? name[0].toUpperCase() : 'S',
+                                                      style: const TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Color(0xFF1E40AF)),
+                                                    ),
+                                                  ),
+                                                  const SizedBox(width: 8),
+                                                  Expanded(
+                                                    child: Text(
+                                                      name,
+                                                      style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF1E293B)),
+                                                      overflow: TextOverflow.ellipsis,
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                            // Dynamic Session Inputs
+                                            ...sessions.map((sess) {
+                                              final code = sess['code'] ?? 'S1';
+                                              final maxM = sess['max_marks'] ?? 25;
+                                              final ctrl = sessionMarksControllers[sId]?[code];
+                                              return SizedBox(
+                                                width: 115,
+                                                child: Padding(
+                                                  padding: const EdgeInsets.only(right: 14),
+                                                  child: TextField(
+                                                    controller: ctrl,
+                                                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                                    decoration: InputDecoration(
+                                                      isDense: true,
+                                                      hintText: '0',
+                                                      suffixText: '/$maxM',
+                                                      suffixStyle: TextStyle(fontSize: 10, color: Colors.blueGrey.shade400),
+                                                      contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                                                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(6)),
+                                                    ),
+                                                    onChanged: (_) => setSheetState(() {}),
+                                                  ),
+                                                ),
+                                              );
+                                            }),
+                                            // Total Marks
+                                            SizedBox(
+                                              width: 105,
+                                              child: Text(
+                                                isGraded ? '${tot.toStringAsFixed(1)} / $overallMaxMarks' : '-',
+                                                style: TextStyle(
+                                                  fontSize: 12,
+                                                  fontWeight: FontWeight.bold,
+                                                  color: isGraded ? const Color(0xFF0F172A) : Colors.blueGrey,
+                                                ),
+                                              ),
+                                            ),
+                                            // Percentage
+                                            SizedBox(
+                                              width: 75,
+                                              child: Text(
+                                                isGraded ? '${pct.toStringAsFixed(1)}%' : '-',
+                                                style: TextStyle(
+                                                  fontSize: 12,
+                                                  fontWeight: FontWeight.bold,
+                                                  color: isGraded
+                                                      ? (isPassed ? const Color(0xFF0F766E) : Colors.red.shade700)
+                                                      : Colors.blueGrey,
+                                                ),
+                                              ),
+                                            ),
+                                            // Grade Badge
+                                            SizedBox(
+                                              width: 65,
+                                              child: isGraded
+                                                  ? Container(
+                                                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                                      decoration: BoxDecoration(
+                                                        color: const Color(0xFFF3E8FF),
+                                                        borderRadius: BorderRadius.circular(4),
+                                                        border: Border.all(color: const Color(0xFFDDD6FE)),
+                                                      ),
+                                                      child: Text(
+                                                        grade,
+                                                        textAlign: TextAlign.center,
+                                                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 11, color: Color(0xFF7C3AED)),
+                                                      ),
+                                                    )
+                                                  : const Text('-', style: TextStyle(color: Colors.blueGrey)),
+                                            ),
+                                            // Result (PASS / FAIL)
+                                            SizedBox(
+                                              width: 75,
+                                              child: isGraded
+                                                  ? Container(
+                                                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                                      decoration: BoxDecoration(
+                                                        color: isPassed ? Colors.green.shade50 : Colors.red.shade50,
+                                                        borderRadius: BorderRadius.circular(4),
+                                                        border: Border.all(color: isPassed ? Colors.green.shade300 : Colors.red.shade300),
+                                                      ),
+                                                      child: Text(
+                                                        isPassed ? 'PASS' : 'FAIL',
+                                                        textAlign: TextAlign.center,
+                                                        style: TextStyle(
+                                                          fontSize: 10,
+                                                          fontWeight: FontWeight.bold,
+                                                          color: isPassed ? Colors.green.shade800 : Colors.red.shade800,
+                                                        ),
+                                                      ),
+                                                    )
+                                                  : const Text('-', style: TextStyle(color: Colors.blueGrey)),
+                                            ),
+                                            // Rank
+                                            SizedBox(
+                                              width: 55,
+                                              child: rank != null
+                                                  ? Container(
+                                                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                                      decoration: BoxDecoration(
+                                                        color: rank == 1
+                                                            ? const Color(0xFFFEF3C7)
+                                                            : (rank <= 3 ? const Color(0xFFEFF6FF) : Colors.grey.shade100),
+                                                        borderRadius: BorderRadius.circular(4),
+                                                      ),
+                                                      child: Text(
+                                                        '#$rank',
+                                                        textAlign: TextAlign.center,
+                                                        style: TextStyle(
+                                                          fontSize: 11,
+                                                          fontWeight: FontWeight.bold,
+                                                          color: rank == 1
+                                                              ? const Color(0xFFB45309)
+                                                              : (rank <= 3 ? const Color(0xFF1E40AF) : Colors.blueGrey.shade800),
+                                                        ),
+                                                      ),
+                                                    )
+                                                  : const Text('-', style: TextStyle(color: Colors.blueGrey)),
+                                            ),
+                                            // Remarks
+                                            SizedBox(
+                                              width: 180,
+                                              child: TextField(
+                                                controller: remarksControllers[sId],
+                                                decoration: const InputDecoration(
+                                                  isDense: true,
+                                                  hintText: 'e.g. Excellent, Needs work',
+                                                  contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                                                  border: OutlineInputBorder(),
+                                                ),
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      );
+                                    },
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+
+                  // 4. Action Buttons Footer
+                  Row(
+                    children: [
+                      // Quick fill full marks helper
+                      OutlinedButton.icon(
+                        icon: const Icon(Icons.flash_on_rounded, size: 14),
+                        label: const Text('Auto-fill Demo Marks', style: TextStyle(fontSize: 11)),
+                        onPressed: () {
+                          setSheetState(() {
+                            for (var st in _students) {
+                              final sId = st['id']?.toString() ?? '';
+                              final roll = int.tryParse(st['roll_number']?.toString() ?? '1') ?? 1;
+                              for (final sess in sessions) {
+                                final code = sess['code'] ?? 'S1';
+                                final max = (sess['max_marks'] as num?)?.toDouble() ?? 25.0;
+                                final score = (max * 0.65) + ((roll * 3.5) % (max * 0.35));
+                                sessionMarksControllers[sId]?[code]?.text = score.clamp(0.0, max).toStringAsFixed(1);
+                              }
+                            }
+                          });
+                        },
+                      ),
+                      const Spacer(),
+                      TextButton(
+                        onPressed: () => Navigator.pop(sheetContext),
+                        child: const Text('Cancel'),
+                      ),
+                      const SizedBox(width: 8),
+                      // Save Draft Button
+                      ElevatedButton.icon(
+                        icon: const Icon(Icons.save_rounded, size: 16),
+                        label: const Text('Save Draft'),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: const Color(0xFF1E40AF),
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                        ),
+                        onPressed: () async {
+                          await _saveAssessmentResults(
+                            assessmentId: assessment['id'],
+                            overallMaxMarks: overallMaxMarks,
+                            overallPassMarks: overallPassMarks,
+                            sessions: sessions,
+                            gradeTiers: gradeTiers,
+                            failBelowPct: failBelowPct,
+                            sessionMarksControllers: sessionMarksControllers,
+                            remarksControllers: remarksControllers,
+                            rankMap: rankMap,
+                            studentPassedMap: studentPassedMap,
+                            studentGradeMap: studentGradeMap,
+                            studentTotalMarks: studentTotalMarks,
+                            markFinalised: isFinalised,
+                          );
+                          if (mounted && sheetContext.mounted) {
+                            Navigator.pop(sheetContext);
+                          }
+                        },
+                      ),
+                      const SizedBox(width: 8),
+                      // Finalise Assessment Button
+                      ElevatedButton.icon(
+                        icon: Icon(isFinalised ? Icons.lock_open_rounded : Icons.verified_rounded, size: 16),
+                        label: Text(isFinalised ? 'Reopen as Draft' : 'Save & Finalise Assessment'),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: isFinalised ? Colors.orange.shade800 : Colors.green.shade700,
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                        ),
+                        onPressed: () async {
+                          await _saveAssessmentResults(
+                            assessmentId: assessment['id'],
+                            overallMaxMarks: overallMaxMarks,
+                            overallPassMarks: overallPassMarks,
+                            sessions: sessions,
+                            gradeTiers: gradeTiers,
+                            failBelowPct: failBelowPct,
+                            sessionMarksControllers: sessionMarksControllers,
+                            remarksControllers: remarksControllers,
+                            rankMap: rankMap,
+                            studentPassedMap: studentPassedMap,
+                            studentGradeMap: studentGradeMap,
+                            studentTotalMarks: studentTotalMarks,
+                            markFinalised: !isFinalised,
+                          );
+                          if (mounted && sheetContext.mounted) {
+                            Navigator.pop(sheetContext);
+                          }
+                        },
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildSheetKpi(String label, String value, IconData icon, Color color) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(icon, size: 18, color: color),
+        const SizedBox(width: 8),
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(label, style: const TextStyle(fontSize: 10, color: Colors.blueGrey, fontWeight: FontWeight.bold)),
+            Text(value, style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: color)),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Future<void> _saveAssessmentResults({
+    required String assessmentId,
+    required double overallMaxMarks,
+    required double overallPassMarks,
+    required List<Map<String, dynamic>> sessions,
+    required List<Map<String, dynamic>> gradeTiers,
+    required double failBelowPct,
+    required Map<String, Map<String, TextEditingController>> sessionMarksControllers,
+    required Map<String, TextEditingController> remarksControllers,
+    required Map<String, int> rankMap,
+    required Map<String, bool> studentPassedMap,
+    required Map<String, String> studentGradeMap,
+    required Map<String, double> studentTotalMarks,
+    required bool markFinalised,
+  }) async {
+    setState(() => _isLoading = true);
+
+    try {
+      final orgId = widget.organization['id'];
+      final List<Map<String, dynamic>> upsertList = [];
+
+      for (final st in _students) {
+        final sId = st['id']?.toString() ?? '';
+        final remarks = remarksControllers[sId]?.text.trim() ?? '';
+        final double? tot = studentTotalMarks[sId];
+
+        // Prepare session_scores map
+        final Map<String, dynamic> sessionScoresPayload = {};
+        final controllers = sessionMarksControllers[sId];
+        bool hasAnyMark = false;
+
+        if (controllers != null) {
+          for (final sess in sessions) {
+            final code = sess['code'] ?? 'S1';
+            final txt = controllers[code]?.text.trim() ?? '';
+            final val = double.tryParse(txt);
+            final max = (sess['max_marks'] as num?)?.toDouble() ?? 25.0;
+            final pass = (sess['passing_marks'] as num?)?.toDouble() ?? 10.0;
+            if (val != null) {
+              hasAnyMark = true;
+              sessionScoresPayload[code] = {
+                'name': sess['name'] ?? code,
+                'marks': val,
+                'max': max,
+                'is_passed': val >= pass,
+              };
+            }
+          }
+        }
+
+        if (hasAnyMark || remarks.isNotEmpty) {
+          final isPassed = studentPassedMap[sId] ?? false;
+          final rank = rankMap[sId];
+          final grade = studentGradeMap[sId];
+
+          upsertList.add({
+            'organization_id': orgId,
+            'assessment_id': assessmentId,
+            'student_id': sId,
+            'marks_obtained': tot,
+            'letter_grade': grade,
+            'is_passed': isPassed,
+            'student_rank': rank,
+            'teacher_remarks': remarks.isNotEmpty ? remarks : null,
+            'session_scores': sessionScoresPayload,
+          });
+        }
+      }
+
+      // Upsert student results
+      if (upsertList.isNotEmpty) {
+        await supabase.from('assessment_results').upsert(
+          upsertList,
+          onConflict: 'assessment_id,student_id',
+        );
+      }
+
+      // Update assessment status
+      await supabase.from('assessments').update({
+        'is_finalised': markFinalised,
+        'status': markFinalised ? 'finalised' : 'conducted',
+      }).eq('id', assessmentId);
+
+      await _fetchData();
+      widget.onAssessmentsChanged?.call();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(markFinalised
+                ? 'Grades saved & assessment finalised!'
+                : 'Grades saved successfully!'),
+            backgroundColor: Colors.green,
+          ),
+        );
+      }
+    } catch (e) {
+      debugPrint('Error saving assessment results: $e');
+      if (mounted) {
+        setState(() => _isLoading = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Failed to save grades: $e'), backgroundColor: Colors.red),
+        );
+      }
+    }
+  }
+
+  // ==========================================
+  // BUILD MAIN SCREEN
+  // ==========================================
+  @override
   Widget build(BuildContext context) {
-    final batchName = batch['name'] ?? 'Batch';
+    final batchName = widget.batch['name'] ?? 'Batch';
+    final batchStart = _getBatchStartDate();
+    final batchEnd = _getBatchEndDate();
+
+    // Filter assessments by title and status ONLY (subject chips deleted as requested)
+    final filteredAssessments = _assessments.where((a) {
+      // 1. Search filter: matches title, description, or session names
+      final q = _searchQuery.trim().toLowerCase();
+      if (q.isNotEmpty) {
+        final title = (a['title'] ?? '').toString().toLowerCase();
+        final desc = (a['description'] ?? '').toString().toLowerCase();
+        final subject = (a['subject'] ?? '').toString().toLowerCase();
+        bool matchesSession = false;
+        if (a['sessions_config'] is List) {
+          for (final s in (a['sessions_config'] as List)) {
+            final sName = (s['name'] ?? '').toString().toLowerCase();
+            final sCode = (s['code'] ?? '').toString().toLowerCase();
+            if (sName.contains(q) || sCode.contains(q)) {
+              matchesSession = true;
+              break;
+            }
+          }
+        }
+        if (!title.contains(q) && !desc.contains(q) && !subject.contains(q) && !matchesSession) {
+          return false;
+        }
+      }
+      // 2. Status filter
+      if (_selectedStatusFilter == 'finalised' && a['is_finalised'] != true) return false;
+      if (_selectedStatusFilter == 'draft' && a['is_finalised'] == true) return false;
+
+      return true;
+    }).toList();
+
+    // Summary KPI calculations
+    final totalTests = _assessments.length;
+    final finalisedCount = _assessments.where((a) => a['is_finalised'] == true).length;
+    double overallMarksSum = 0;
+    int overallMarksCount = 0;
+    int overallPassCount = 0;
+
+    for (final a in _assessments) {
+      final results = List<Map<String, dynamic>>.from(a['assessment_results'] ?? []);
+      final max = (a['max_marks'] as num?)?.toDouble() ?? 100.0;
+      for (final r in results) {
+        final m = (r['marks_obtained'] as num?)?.toDouble();
+        if (m != null && max > 0) {
+          overallMarksSum += (m / max) * 100;
+          overallMarksCount++;
+          if (r['is_passed'] == true) overallPassCount++;
+        }
+      }
+    }
+
+    final double overallAvg = overallMarksCount > 0 ? (overallMarksSum / overallMarksCount) : 0.0;
+    final double overallPassRate = overallMarksCount > 0 ? (overallPassCount / overallMarksCount * 100) : 0.0;
 
     return Scaffold(
       backgroundColor: const Color(0xFFF8FAFC),
-      appBar: AppBar(
-        title: Column(
+      appBar: widget.isEmbedded
+          ? null
+          : AppBar(
+              backgroundColor: Colors.white,
+              elevation: 0,
+              leading: IconButton(
+                icon: const Icon(Icons.arrow_back_rounded, color: Color(0xFF1E293B)),
+                onPressed: () => Navigator.pop(context),
+                tooltip: 'Back to Batch Control Center',
+              ),
+              title: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Text(
+                        '$batchName — Assessments & Grading',
+                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 17, color: Color(0xFF0F172A)),
+                      ),
+                      const SizedBox(width: 8),
+                      if (batchStart != null && batchEnd != null)
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFEFF6FF),
+                            borderRadius: BorderRadius.circular(6),
+                            border: Border.all(color: const Color(0xFFBFDBFE)),
+                          ),
+                          child: Text(
+                            '${_formatDate(batchStart)} – ${_formatDate(batchEnd)}',
+                            style: const TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Color(0xFF1E40AF)),
+                          ),
+                        ),
+                    ],
+                  ),
+                  Text(
+                    widget.organization['name'] ?? 'Organization',
+                    style: TextStyle(fontSize: 11, color: Colors.blueGrey.shade600),
+                  ),
+                ],
+              ),
+              actions: [
+                Padding(
+                  padding: const EdgeInsets.only(right: 16.0),
+                  child: ElevatedButton.icon(
+                    icon: const Icon(Icons.add_rounded, size: 16),
+                    label: const Text('New Assessment', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: const Color(0xFF1E40AF),
+                      foregroundColor: Colors.white,
+                      elevation: 0,
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                    ),
+                    onPressed: () => _showCreateOrEditAssessmentDialog(),
+                  ),
+                ),
+              ],
+            ),
+      body: _isLoading
+          ? const Center(child: CircularProgressIndicator())
+          : SingleChildScrollView(
+              padding: const EdgeInsets.all(20.0),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (widget.isEmbedded) ...[
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Text(
+                                    '$batchName — Assessments & Grading',
+                                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 17, color: Color(0xFF0F172A)),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  if (batchStart != null && batchEnd != null)
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                      decoration: BoxDecoration(
+                                        color: const Color(0xFFEFF6FF),
+                                        borderRadius: BorderRadius.circular(6),
+                                        border: Border.all(color: const Color(0xFFBFDBFE)),
+                                      ),
+                                      child: Text(
+                                        '${_formatDate(batchStart)} – ${_formatDate(batchEnd)}',
+                                        style: const TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Color(0xFF1E40AF)),
+                                      ),
+                                    ),
+                                ],
+                              ),
+                              Text(
+                                'Create and finalise tests to record student marks, rank performance, and export combined sheets.',
+                                style: TextStyle(fontSize: 12, color: Colors.blueGrey.shade600),
+                              ),
+                            ],
+                          ),
+                        ),
+                        ElevatedButton.icon(
+                          icon: const Icon(Icons.add_rounded, size: 16),
+                          label: const Text('New Assessment', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: const Color(0xFF1E40AF),
+                            foregroundColor: Colors.white,
+                            elevation: 0,
+                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                          ),
+                          onPressed: () => _showCreateOrEditAssessmentDialog(),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 16),
+                  ],
+
+                  // 1. KPI Summary Metrics Banner (Never overflows)
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: Colors.grey.shade200),
+                    ),
+                    child: SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        children: [
+                          _buildSummaryPill(
+                            icon: Icons.assignment_rounded,
+                            label: 'Total Tests',
+                            value: '$totalTests Tests',
+                            color: const Color(0xFF1E40AF),
+                            bgColor: const Color(0xFFEFF6FF),
+                          ),
+                          const SizedBox(width: 10),
+                          _buildSummaryPill(
+                            icon: Icons.verified_rounded,
+                            label: 'Finalised & Conducted',
+                            value: '$finalisedCount Tests',
+                            color: Colors.green.shade800,
+                            bgColor: Colors.green.shade50,
+                          ),
+                          const SizedBox(width: 10),
+                          _buildSummaryPill(
+                            icon: Icons.analytics_rounded,
+                            label: 'Batch Average',
+                            value: overallMarksCount > 0 ? '${overallAvg.toStringAsFixed(1)}%' : 'No scores yet',
+                            color: const Color(0xFF0F766E),
+                            bgColor: const Color(0xFFCCFBF1),
+                          ),
+                          const SizedBox(width: 10),
+                          _buildSummaryPill(
+                            icon: Icons.school_rounded,
+                            label: 'Overall Pass Rate',
+                            value: overallMarksCount > 0 ? '${overallPassRate.toStringAsFixed(0)}%' : 'No scores yet',
+                            color: const Color(0xFF7C3AED),
+                            bgColor: const Color(0xFFF3E8FF),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+
+                  // 2. Filter & Search Controls Card (Clean, NO static subjects)
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: Colors.grey.shade200),
+                    ),
+                    child: Wrap(
+                      spacing: 12,
+                      runSpacing: 10,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      alignment: WrapAlignment.spaceBetween,
+                      children: [
+                        // Left: Search test title
+                        SizedBox(
+                          width: 320,
+                          height: 38,
+                          child: TextField(
+                            decoration: InputDecoration(
+                              hintText: 'Search test title or session...',
+                              hintStyle: TextStyle(fontSize: 12, color: Colors.blueGrey.shade400),
+                              prefixIcon: const Icon(Icons.search_rounded, size: 18, color: Colors.blueGrey),
+                              suffixIcon: _searchQuery.isNotEmpty
+                                  ? IconButton(
+                                      icon: const Icon(Icons.clear_rounded, size: 16),
+                                      onPressed: () => setState(() => _searchQuery = ''),
+                                    )
+                                  : null,
+                              contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                              border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                            ),
+                            onChanged: (val) => setState(() => _searchQuery = val),
+                          ),
+                        ),
+                        // Right: Status Filters
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            ChoiceChip(
+                              label: const Text('All Status', style: TextStyle(fontSize: 11)),
+                              selected: _selectedStatusFilter == 'all',
+                              selectedColor: const Color(0xFF1E40AF),
+                              labelStyle: TextStyle(color: _selectedStatusFilter == 'all' ? Colors.white : Colors.blueGrey.shade800),
+                              onSelected: (val) {
+                                if (val) setState(() => _selectedStatusFilter = 'all');
+                              },
+                            ),
+                            const SizedBox(width: 6),
+                            ChoiceChip(
+                              avatar: Icon(Icons.check_circle_rounded, size: 14, color: _selectedStatusFilter == 'finalised' ? Colors.white : Colors.green.shade700),
+                              label: const Text('Finalised', style: TextStyle(fontSize: 11)),
+                              selected: _selectedStatusFilter == 'finalised',
+                              selectedColor: Colors.green.shade700,
+                              labelStyle: TextStyle(color: _selectedStatusFilter == 'finalised' ? Colors.white : Colors.blueGrey.shade800),
+                              onSelected: (val) {
+                                if (val) setState(() => _selectedStatusFilter = 'finalised');
+                              },
+                            ),
+                            const SizedBox(width: 6),
+                            ChoiceChip(
+                              avatar: Icon(Icons.pending_actions_rounded, size: 14, color: _selectedStatusFilter == 'draft' ? Colors.white : Colors.orange.shade800),
+                              label: const Text('Draft', style: TextStyle(fontSize: 11)),
+                              selected: _selectedStatusFilter == 'draft',
+                              selectedColor: Colors.orange.shade800,
+                              labelStyle: TextStyle(color: _selectedStatusFilter == 'draft' ? Colors.white : Colors.blueGrey.shade800),
+                              onSelected: (val) {
+                                if (val) setState(() => _selectedStatusFilter = 'draft');
+                              },
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+
+                  // 3. Assessment Cards List or Empty State
+                  if (filteredAssessments.isEmpty)
+                    _buildEmptyState()
+                  else
+                    ListView.separated(
+                      shrinkWrap: true,
+                      physics: const NeverScrollableScrollPhysics(),
+                      itemCount: filteredAssessments.length,
+                      separatorBuilder: (c, i) => const SizedBox(height: 14),
+                      itemBuilder: (ctx, idx) => _buildAssessmentCard(filteredAssessments[idx]),
+                    ),
+                ],
+              ),
+            ),
+    );
+  }
+
+  Widget _buildSummaryPill({
+    required IconData icon,
+    required String label,
+    required String value,
+    required Color color,
+    Color? bgColor,
+  }) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+      decoration: BoxDecoration(
+        color: bgColor ?? const Color(0xFFEFF6FF),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: color.withValues(alpha: 0.25)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 16, color: color),
+          const SizedBox(width: 8),
+          Text(
+            '$label: ',
+            style: TextStyle(fontSize: 12, color: Colors.blueGrey.shade700),
+          ),
+          Text(
+            value,
+            style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: color),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ==========================================
+  // ASSESSMENT CARD
+  // ==========================================
+  Widget _buildAssessmentCard(Map<String, dynamic> assessment) {
+    final title = assessment['title'] ?? 'Untitled Assessment';
+    final desc = assessment['description']?.toString() ?? '';
+    final sDateStr = assessment['assessment_date']?.toString() ?? '';
+    final sDate = DateTime.tryParse(sDateStr);
+    final isFinalised = assessment['is_finalised'] == true;
+    final maxMarks = (assessment['max_marks'] as num?)?.toDouble() ?? 100.0;
+    final passMarks = (assessment['passing_marks'] as num?)?.toDouble() ?? 40.0;
+
+    // Parse sessions_config
+    List<Map<String, dynamic>> sessions = [];
+    if (assessment['sessions_config'] != null && assessment['sessions_config'] is List) {
+      sessions = List<Map<String, dynamic>>.from(
+        (assessment['sessions_config'] as List).map((e) => Map<String, dynamic>.from(e as Map)),
+      );
+    }
+
+    final results = List<Map<String, dynamic>>.from(assessment['assessment_results'] ?? []);
+    final gradedCount = results.where((r) => r['marks_obtained'] != null).length;
+    final totalStudents = _students.length;
+    final passCount = results.where((r) => r['is_passed'] == true).length;
+
+    double avgMarks = 0;
+    if (gradedCount > 0) {
+      final sum = results
+          .where((r) => r['marks_obtained'] != null)
+          .map((r) => (r['marks_obtained'] as num).toDouble())
+          .reduce((a, b) => a + b);
+      avgMarks = sum / gradedCount;
+    }
+
+    final passPct = gradedCount > 0 ? (passCount / gradedCount * 100) : 0.0;
+
+    // Promotion level
+    Map<String, dynamic>? promoLevel;
+    final promoId = assessment['promotes_to_level_id']?.toString();
+    if (promoId != null) {
+      promoLevel = _levels.firstWhere(
+        (lvl) => lvl['id']?.toString() == promoId,
+        orElse: () => {},
+      );
+    }
+
+    return Card(
+      elevation: 0,
+      color: Colors.white,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: BorderSide(color: isFinalised ? Colors.green.shade200 : Colors.grey.shade200, width: isFinalised ? 1.5 : 1.0),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(20.0),
+        child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              '$batchName — Assessment',
-              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18),
+            // Top Row: Title, Date, Status Badge, Menu
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFEFF6FF),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: const Icon(Icons.assignment_rounded, size: 20, color: Color(0xFF1E40AF)),
+                ),
+                const SizedBox(width: 12),
+                // Title and Conducted Date
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        title,
+                        style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Color(0xFF0F172A)),
+                      ),
+                      const SizedBox(height: 2),
+                      Row(
+                        children: [
+                          Icon(Icons.calendar_month_rounded, size: 13, color: Colors.blueGrey.shade500),
+                          const SizedBox(width: 4),
+                          Text(
+                            sDate != null ? 'Conducted on ${_formatDate(sDate)}' : sDateStr,
+                            style: TextStyle(fontSize: 11, color: Colors.blueGrey.shade600),
+                          ),
+                          if (desc.isNotEmpty) ...[
+                            const SizedBox(width: 8),
+                            Text('• $desc', style: TextStyle(fontSize: 11, color: Colors.blueGrey.shade500)),
+                          ],
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+                // Finalised Status Badge
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                  decoration: BoxDecoration(
+                    color: isFinalised ? Colors.green.shade50 : Colors.amber.shade50,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: isFinalised ? Colors.green.shade300 : Colors.amber.shade300),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        isFinalised ? Icons.check_circle_rounded : Icons.edit_note_rounded,
+                        size: 14,
+                        color: isFinalised ? Colors.green.shade800 : Colors.amber.shade900,
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        isFinalised ? 'Finalised & Published' : 'Draft / Ungraded',
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.bold,
+                          color: isFinalised ? Colors.green.shade900 : Colors.amber.shade900,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                // Overflow Menu
+                PopupMenuButton<String>(
+                  icon: const Icon(Icons.more_vert_rounded, size: 20, color: Colors.blueGrey),
+                  onSelected: (val) {
+                    if (val == 'edit') {
+                      _showCreateOrEditAssessmentDialog(assessment);
+                    } else if (val == 'toggle_final') {
+                      _toggleFinalised(assessment, !isFinalised);
+                    } else if (val == 'delete') {
+                      _deleteAssessment(assessment);
+                    }
+                  },
+                  itemBuilder: (context) => [
+                    const PopupMenuItem(
+                      value: 'edit',
+                      child: Row(
+                        children: [
+                          Icon(Icons.edit_rounded, size: 16),
+                          SizedBox(width: 8),
+                          Text('Edit Details'),
+                        ],
+                      ),
+                    ),
+                    PopupMenuItem(
+                      value: 'toggle_final',
+                      child: Row(
+                        children: [
+                          Icon(isFinalised ? Icons.lock_open_rounded : Icons.check_circle_rounded, size: 16),
+                          SizedBox(width: 8),
+                          Text(isFinalised ? 'Revert to Draft' : 'Mark as Finalised'),
+                        ],
+                      ),
+                    ),
+                    const PopupMenuDivider(),
+                    const PopupMenuItem(
+                      value: 'delete',
+                      child: Row(
+                        children: [
+                          Icon(Icons.delete_outline_rounded, size: 16, color: Colors.red),
+                          SizedBox(width: 8),
+                          Text('Delete Assessment', style: TextStyle(color: Colors.red)),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ],
             ),
-            Text(
-              organization['name'] ?? 'Organization',
-              style: TextStyle(fontSize: 12, color: Colors.blueGrey.shade700),
+            const SizedBox(height: 12),
+
+            // Sessions / Papers Covered Chips
+            if (sessions.isNotEmpty) ...[
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: sessions.map((sess) {
+                  final code = sess['code'] ?? 'S1';
+                  final name = sess['name'] ?? code;
+                  final max = sess['max_marks'] ?? 25;
+                  return Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFF1F5F9),
+                      borderRadius: BorderRadius.circular(6),
+                      border: Border.all(color: Colors.blueGrey.shade200),
+                    ),
+                    child: Text(
+                      '$name ($max m)',
+                      style: const TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Color(0xFF1E293B)),
+                    ),
+                  );
+                }).toList(),
+              ),
+              const SizedBox(height: 12),
+            ],
+
+            // Middle Row: Metrics & Progress Bar
+            Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: const Color(0xFFF8FAFC),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: Colors.blueGrey.shade100),
+              ),
+              child: Row(
+                children: [
+                  // Scoring type & Passing criteria
+                  Expanded(
+                    flex: 2,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text('CRITERIA', style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.blueGrey, letterSpacing: 0.5)),
+                        const SizedBox(height: 2),
+                        Text(
+                          'Max: $maxMarks  •  Pass: $passMarks (${(passMarks / maxMarks * 100).toStringAsFixed(0)}%)',
+                          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF1E293B)),
+                        ),
+                      ],
+                    ),
+                  ),
+                  // Graded progress
+                  Expanded(
+                    flex: 3,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            const Text('GRADING PROGRESS', style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.blueGrey, letterSpacing: 0.5)),
+                            Text('$gradedCount of $totalStudents graded', style: const TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Color(0xFF1E40AF))),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(4),
+                          child: LinearProgressIndicator(
+                            value: totalStudents > 0 ? (gradedCount / totalStudents) : 0.0,
+                            minHeight: 6,
+                            backgroundColor: Colors.blueGrey.shade100,
+                            valueColor: AlwaysStoppedAnimation<Color>(
+                              gradedCount == totalStudents ? Colors.green : const Color(0xFF1E40AF),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 20),
+                  // Class Average
+                  Expanded(
+                    flex: 2,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text('CLASS AVERAGE', style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.blueGrey, letterSpacing: 0.5)),
+                        const SizedBox(height: 2),
+                        Text(
+                          gradedCount > 0 ? '${avgMarks.toStringAsFixed(1)} / $maxMarks (${(avgMarks / maxMarks * 100).toStringAsFixed(0)}%)' : '-',
+                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: gradedCount > 0 ? const Color(0xFF0F766E) : Colors.blueGrey),
+                        ),
+                      ],
+                    ),
+                  ),
+                  // Pass Rate
+                  Expanded(
+                    flex: 2,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text('PASS RATE', style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.blueGrey, letterSpacing: 0.5)),
+                        const SizedBox(height: 2),
+                        Text(
+                          gradedCount > 0 ? '${passPct.toStringAsFixed(0)}% ($passCount Pass)' : '-',
+                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: passPct >= 75 ? Colors.green.shade800 : (passPct >= 50 ? Colors.orange.shade800 : Colors.red.shade800)),
+                        ),
+                      ],
+                    ),
+                  ),
+                  // Promotes to level badge
+                  if (promoLevel != null && promoLevel.isNotEmpty) ...[
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFFEF3C7),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: const Color(0xFFFDE68A)),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(Icons.military_tech_rounded, size: 16, color: Color(0xFFD97706)),
+                          const SizedBox(width: 4),
+                          Text(
+                            'Promotes: ${promoLevel['name'] ?? ''}',
+                            style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFF92400E)),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            const SizedBox(height: 16),
+
+            // Bottom Action Row
+            Row(
+              children: [
+                ElevatedButton.icon(
+                  icon: const Icon(Icons.edit_document, size: 16),
+                  label: Text(
+                    gradedCount == 0 ? 'Enter Grades' : 'Edit Marksheet ($gradedCount Graded)',
+                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
+                  ),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF1E40AF),
+                    foregroundColor: Colors.white,
+                    elevation: 0,
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                  ),
+                  onPressed: () => _openGradingSheet(assessment),
+                ),
+                const SizedBox(width: 10),
+                OutlinedButton.icon(
+                  icon: Icon(isFinalised ? Icons.lock_open_rounded : Icons.check_circle_rounded, size: 16),
+                  label: Text(
+                    isFinalised ? 'Reopen as Draft' : 'Finalise Assessment',
+                    style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                  ),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: isFinalised ? Colors.orange.shade800 : Colors.green.shade800,
+                    side: BorderSide(color: isFinalised ? Colors.orange.shade400 : Colors.green.shade400),
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                  ),
+                  onPressed: () => _toggleFinalised(assessment, !isFinalised),
+                ),
+                const Spacer(),
+                Text(
+                  isFinalised
+                      ? '✓ Ready to include in Attendance & Reports'
+                      : 'Draft — Finalise to show in Attendance & Reports',
+                  style: TextStyle(fontSize: 11, fontStyle: FontStyle.italic, color: isFinalised ? Colors.green.shade800 : Colors.blueGrey.shade600),
+                ),
+              ],
             ),
           ],
         ),
       ),
-      body: Center(
-        child: Container(
-          constraints: const BoxConstraints(maxWidth: 500),
-          padding: const EdgeInsets.all(32),
-          margin: const EdgeInsets.all(24),
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: Colors.grey.shade200),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.04),
-                blurRadius: 16,
-                offset: const Offset(0, 4),
-              ),
-            ],
+    );
+  }
+
+  // ==========================================
+  // EMPTY STATE
+  // ==========================================
+  Widget _buildEmptyState() {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(vertical: 60, horizontal: 24),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: Colors.grey.shade200),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            padding: const EdgeInsets.all(20),
+            decoration: BoxDecoration(
+              color: const Color(0xFFEFF6FF),
+              shape: BoxShape.circle,
+              border: Border.all(color: const Color(0xFFBFDBFE)),
+            ),
+            child: const Icon(Icons.assignment_add, size: 48, color: Color(0xFF1E40AF)),
           ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(
-                padding: const EdgeInsets.all(20),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFEFF6FF),
-                  shape: BoxShape.circle,
-                  border: Border.all(color: const Color(0xFFBFDBFE)),
-                ),
-                child: const Icon(
-                  Icons.assessment_rounded,
-                  size: 48,
-                  color: Color(0xFF1E40AF),
-                ),
-              ),
-              const SizedBox(height: 20),
-              const Text(
-                'Coming Soon',
-                style: TextStyle(
-                  fontSize: 24,
-                  fontWeight: FontWeight.bold,
-                  color: Color(0xFF1E293B),
-                ),
-              ),
-              const SizedBox(height: 8),
-              Text(
-                'Assessment and grading features for $batchName are in development and will be available here soon.',
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  fontSize: 14,
-                  color: Colors.blueGrey.shade600,
-                  height: 1.5,
-                ),
-              ),
-              const SizedBox(height: 24),
-              OutlinedButton.icon(
-                onPressed: () => Navigator.pop(context),
-                icon: const Icon(Icons.arrow_back_rounded, size: 16),
-                label: const Text('Back to Batch'),
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: const Color(0xFF1E40AF),
-                  side: const BorderSide(color: Color(0xFF1E40AF)),
-                  padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                ),
-              ),
-            ],
+          const SizedBox(height: 18),
+          const Text(
+            'No Assessments Created Yet',
+            style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Color(0xFF1E293B)),
           ),
-        ),
+          const SizedBox(height: 8),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 480),
+            child: Text(
+              'Create tests and exams for ${widget.batch['name'] ?? 'this batch'} to record student marks, calculate ranks, and export combined attendance & fee reports.',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 13, color: Colors.blueGrey.shade600, height: 1.5),
+            ),
+          ),
+          const SizedBox(height: 20),
+          ElevatedButton.icon(
+            icon: const Icon(Icons.add_rounded, size: 18),
+            label: const Text('Create First Assessment', style: TextStyle(fontWeight: FontWeight.bold)),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFF1E40AF),
+              foregroundColor: Colors.white,
+              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+            ),
+            onPressed: () => _showCreateOrEditAssessmentDialog(),
+          ),
+        ],
       ),
     );
   }
 }
 
+class _SessionSlotDraft {
+  final int slot;
+  final String code;
+  bool isSelected;
+  final TextEditingController nameCtrl;
+  final TextEditingController descCtrl;
+  final TextEditingController maxMarksCtrl;
+  final TextEditingController passMarksCtrl;
+
+  _SessionSlotDraft({
+    required this.slot,
+    required this.code,
+    required this.isSelected,
+    required this.nameCtrl,
+    required this.descCtrl,
+    required this.maxMarksCtrl,
+    required this.passMarksCtrl,
+  });
+}

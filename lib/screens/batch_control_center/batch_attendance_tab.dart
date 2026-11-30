@@ -799,6 +799,78 @@ extension _BatchAttendanceTabPart on _BatchControlCenterScreenState {
                             child: const Text('ONLINE', style: TextStyle(fontSize: 9, fontWeight: FontWeight.bold, color: Colors.purple)),
                           ),
                       ],
+                      for (final attrKey in displayedAttrs)
+                        if (attrKey.startsWith('assessment_')) ...(() {
+                          final aId = attrKey.replaceFirst('assessment_', '');
+                          final aMatch = _assessments.where((a) => a['id']?.toString() == aId && a['is_finalised'] == true);
+                          if (aMatch.isEmpty) return <Widget>[];
+                          final a = aMatch.first;
+                          final aResults = List<Map<String, dynamic>>.from(a['assessment_results'] ?? []);
+                          final rMatch = aResults.where((r) => r['student_id']?.toString() == sId);
+                          final r = rMatch.isNotEmpty ? rMatch.first : null;
+                          final m = (r?['marks_obtained'] as num?)?.toDouble();
+                          final maxM = (a['max_marks'] as num?)?.toDouble() ?? 100.0;
+                          final passM = (a['passing_marks'] as num?)?.toDouble() ?? 40.0;
+                          final isPassed = r?['is_passed'] == true || (m != null && m >= passM);
+                          final grade = r?['letter_grade']?.toString();
+                          final aTitle = a['title'] ?? 'Test';
+                          final scoreText = m != null
+                              ? '${m.toString().replaceAll('.0', '')}/${maxM.toString().replaceAll('.0', '')}${grade != null && grade.isNotEmpty ? ' ($grade)' : ''}'
+                              : '-';
+
+                          // Format tooltip with session breakdown if available
+                          String tooltipText = '$aTitle: $scoreText';
+                          if (r?['session_scores'] is Map && (r!['session_scores'] as Map).isNotEmpty) {
+                            final sessMap = r['session_scores'] as Map;
+                            final parts = <String>[];
+                            sessMap.forEach((k, v) {
+                              if (v is Map) {
+                                final sName = v['name'] ?? k;
+                                final sMark = v['marks']?.toString().replaceAll('.0', '') ?? '-';
+                                final sMax = v['max']?.toString().replaceAll('.0', '') ?? '';
+                                parts.add('$sName: $sMark/$sMax');
+                              }
+                            });
+                            if (parts.isNotEmpty) {
+                              tooltipText = '$aTitle: $scoreText\n${parts.join("  •  ")}';
+                            }
+                          }
+
+                          return [
+                            Tooltip(
+                              message: tooltipText,
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                                decoration: BoxDecoration(
+                                  color: m != null ? (isPassed ? Colors.green.shade50 : Colors.red.shade50) : Colors.grey.shade100,
+                                  borderRadius: BorderRadius.circular(5),
+                                  border: Border.all(
+                                    color: m != null ? (isPassed ? Colors.green.shade300 : Colors.red.shade300) : Colors.grey.shade300,
+                                  ),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      Icons.assignment_turned_in_rounded,
+                                      size: 11,
+                                      color: m != null ? (isPassed ? Colors.green.shade800 : Colors.red.shade800) : Colors.grey.shade700,
+                                    ),
+                                    const SizedBox(width: 4),
+                                    Text(
+                                      '$aTitle: $scoreText',
+                                      style: TextStyle(
+                                        fontSize: 10,
+                                        fontWeight: FontWeight.bold,
+                                        color: m != null ? (isPassed ? Colors.green.shade900 : Colors.red.shade900) : Colors.grey.shade700,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ];
+                        })(),
                     ],
                   ),
                   subtitle: Column(
@@ -1021,6 +1093,7 @@ extension _BatchAttendanceTabPart on _BatchControlCenterScreenState {
     final collectAddress = _registrationConfig['collect_address'] == true;
     final collectRank = _registrationConfig['collect_rank'] == true;
     final customAttrs = List<Map<String, dynamic>>.from(_registrationConfig['custom_attributes'] ?? []);
+    final finalisedAssessments = _assessments.where((a) => a['is_finalised'] == true).toList();
 
     showDialog(
       context: context,
@@ -1156,6 +1229,50 @@ extension _BatchAttendanceTabPart on _BatchControlCenterScreenState {
                       },
                     );
                   }),
+
+                  // SECTION: Conducted & Finalised Assessments
+                  const SizedBox(height: 12),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    margin: const EdgeInsets.only(bottom: 6),
+                    decoration: BoxDecoration(color: const Color(0xFFEFF6FF), borderRadius: BorderRadius.circular(6)),
+                    child: const Row(
+                      children: [
+                        Icon(Icons.assessment_outlined, size: 14, color: Color(0xFF1E40AF)),
+                        SizedBox(width: 6),
+                        Text('Conducted & Finalised Assessments', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: Color(0xFF1E40AF))),
+                      ],
+                    ),
+                  ),
+                  if (finalisedAssessments.isEmpty)
+                    const Padding(
+                      padding: EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                      child: Text(
+                        'No finalised assessments found. Grade and finalise assessments in the Assessments tab to display student scores here.',
+                        style: TextStyle(fontSize: 11, color: Colors.blueGrey, fontStyle: FontStyle.italic),
+                      ),
+                    )
+                  else
+                    ...finalisedAssessments.map((a) {
+                      final aId = a['id'].toString();
+                      final aKey = 'assessment_$aId';
+                      final aTitle = a['title'] ?? 'Assessment';
+                      final aSub = a['subject'] ?? '';
+                      final aMax = (a['max_marks'] as num?)?.toDouble() ?? 100.0;
+                      final aDateStr = a['assessment_date']?.toString() ?? '';
+                      return CheckboxListTile(
+                        dense: true,
+                        title: Text('Show $aTitle ($aSub)', style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+                        subtitle: Text('Max marks: ${aMax.toString().replaceAll('.0', '')} • Held: $aDateStr', style: const TextStyle(fontSize: 11)),
+                        value: displayed.contains(aKey),
+                        onChanged: (val) {
+                          setDialogState(() {
+                            val == true ? displayed.add(aKey) : displayed.remove(aKey);
+                          });
+                        },
+                      );
+                    }),
 
                   const SizedBox(height: 10),
                   Container(

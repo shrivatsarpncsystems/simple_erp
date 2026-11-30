@@ -756,6 +756,10 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
   List<Map<String, dynamic>> get _levels => _levelsInternal ??= [];
   set _levels(List<Map<String, dynamic>> val) => _levelsInternal = val;
 
+  List<Map<String, dynamic>>? _assessmentsInternal;
+  List<Map<String, dynamic>> get _assessments => _assessmentsInternal ??= [];
+  set _assessments(List<Map<String, dynamic>> val) => _assessmentsInternal = val;
+
   List<Map<String, dynamic>>? _allBatchAttendanceInternal;
   List<Map<String, dynamic>> get _allBatchAttendance => _allBatchAttendanceInternal ??= [];
   set _allBatchAttendance(List<Map<String, dynamic>> val) {
@@ -855,9 +859,26 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
   final TextEditingController _studentSearchController = TextEditingController();
 
   // Download Attendance & Date-wise Export State (backed by safe getters for hot reload resilience)
-  String? _downloadReportModeInternal;
-  String get _downloadReportMode => _downloadReportModeInternal ??= 'attendance';
-  set _downloadReportMode(String val) => _downloadReportModeInternal = val;
+  bool? _downloadIncludeAttendanceInternal;
+  bool get _downloadIncludeAttendance => _downloadIncludeAttendanceInternal ??= true;
+  set _downloadIncludeAttendance(bool val) => _downloadIncludeAttendanceInternal = val;
+
+  bool? _downloadIncludeFeesInternal;
+  bool get _downloadIncludeFees => _downloadIncludeFeesInternal ??= false;
+  set _downloadIncludeFees(bool val) => _downloadIncludeFeesInternal = val;
+
+  bool? _downloadIncludeAssessmentsInternal;
+  bool get _downloadIncludeAssessments => _downloadIncludeAssessmentsInternal ??= false;
+  set _downloadIncludeAssessments(bool val) => _downloadIncludeAssessmentsInternal = val;
+
+  Set<String>? _downloadSelectedAssessmentIdsInternal;
+  Set<String> get _downloadSelectedAssessmentIds => _downloadSelectedAssessmentIdsInternal ??= {};
+
+  String get _downloadReportMode {
+    if (_downloadIncludeAttendance && _downloadIncludeFees) return 'combined';
+    if (_downloadIncludeFees && !_downloadIncludeAttendance) return 'payments';
+    return 'attendance';
+  }
 
   DateTime? _downloadStartDate;
   DateTime? _downloadEndDate;
@@ -1355,7 +1376,7 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
     final orgId = widget.organization['id'];
 
     try {
-      // 🚀 Concurrent Fetch: Run all 7 database queries in parallel instead of sequentially
+      // 🚀 Concurrent Fetch: Run all 8 database queries in parallel instead of sequentially
       final results = await Future.wait([
         supabase.from('batches').select().eq('id', batchId).maybeSingle(),
         supabase.from('class_sessions').select().eq('batch_id', batchId).order('session_date', ascending: true).order('created_at', ascending: true),
@@ -1364,6 +1385,7 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
         supabase.from('organization_levels').select().eq('organization_id', orgId).order('level_order', ascending: true),
         supabase.from('attendance_records').select('id, session_id, student_id, status, session_date').eq('batch_id', batchId),
         supabase.from('batch_fee_records').select().eq('batch_id', batchId),
+        supabase.from('assessments').select('*, assessment_results(*)').eq('batch_id', batchId).order('assessment_date', ascending: true),
       ]);
 
       final batchData = results[0] as Map<String, dynamic>?;
@@ -1410,6 +1432,7 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
           _levels = (levelsData).map((e) => Map<String, dynamic>.from(e as Map)).toList();
           _allBatchAttendance = (allAttendanceData).map((e) => Map<String, dynamic>.from(e as Map)).toList();
           _feeRecords = (feeRecordsData).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+          _assessments = (results[7] as List).map((e) => Map<String, dynamic>.from(e as Map)).toList();
           _isLoading = false;
 
           // Select today's session or the latest session if available
@@ -2353,6 +2376,14 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
   // ==========================================
 
   String _getAttributeDisplayName(String key) {
+    if (key.startsWith('assessment_')) {
+      final aId = key.replaceFirst('assessment_', '');
+      final aMatch = _assessments.where((a) => a['id']?.toString() == aId);
+      if (aMatch.isNotEmpty) {
+        return 'Test: ${aMatch.first['title']}';
+      }
+      return 'Assessment';
+    }
     switch (key.toLowerCase()) {
       case 'name':
         return 'Name';
@@ -3487,16 +3518,19 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
                   'Assessment',
                   style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
                 ),
-                onPressed: () {
-                  Navigator.push(
+                onPressed: () async {
+                  await Navigator.push(
                     context,
                     MaterialPageRoute(
                       builder: (context) => BatchAssessmentScreen(
                         organization: widget.organization,
                         batch: widget.batch,
+                        initialStudents: _students,
+                        dailySessionTemplates: _getEffectiveDailySessionTemplates(),
                       ),
                     ),
                   );
+                  _fetchBatchData();
                 },
               ),
               const SizedBox(width: 12),
@@ -4131,6 +4165,8 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
             _buildNavPill(4, 'Payments', Icons.payments_rounded),
             const SizedBox(width: 10),
             _buildNavPill(5, 'Download & Reports', Icons.file_download_rounded),
+            const SizedBox(width: 10),
+            _buildNavPill(6, 'Assessments & Tests', Icons.assessment_rounded),
           ],
         ),
       ),
@@ -4210,6 +4246,16 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
           key: const PageStorageKey('tab_download'),
           padding: const EdgeInsets.all(20.0),
           child: _buildDownloadAttendanceCard(),
+        );
+      case 6:
+        return BatchAssessmentScreen(
+          key: const PageStorageKey('tab_assessments'),
+          organization: widget.organization,
+          batch: widget.batch,
+          initialStudents: _students,
+          dailySessionTemplates: _getEffectiveDailySessionTemplates(),
+          onAssessmentsChanged: _fetchBatchData,
+          isEmbedded: true,
         );
       default:
         return const SizedBox.shrink();
