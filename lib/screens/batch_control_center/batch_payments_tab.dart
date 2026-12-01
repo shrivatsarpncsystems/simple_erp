@@ -66,8 +66,9 @@ extension _BatchPaymentsTabPart on _BatchControlCenterScreenState {
   }
 
   Map<String, dynamic>? _getStudentActivePlanForDate(String studentId, DateTime? sessionDate) {
-    final records = _feeRecords.where((r) => r['student_id']?.toString() == studentId).toList();
-    if (records.isEmpty) return null;
+    final rawRecords = _feeRecordsByStudentMap[studentId];
+    if (rawRecords == null || rawRecords.isEmpty) return null;
+    final records = List<Map<String, dynamic>>.from(rawRecords);
 
     final sDate = sessionDate ?? DateTime.now();
     final sessionDateStr = '${sDate.year}-${sDate.month.toString().padLeft(2, '0')}-${sDate.day.toString().padLeft(2, '0')}';

@@ -78,6 +78,16 @@ class _OwnerDashboardScreenState extends State<OwnerDashboardScreen> {
               .toList();
           _isLoading = false;
         });
+
+        // Silently pre-warm the top 2 batches in the background so opening
+        // a batch feels instantaneous.
+        for (final b in _batches.take(2)) {
+          final bId = b['id']?.toString() ?? '';
+          final oId = (_organization['id'] ?? widget.organization['id'])?.toString() ?? '';
+          if (bId.isNotEmpty && oId.isNotEmpty) {
+            BatchControlCenterScreen.prefetchBatch(bId, oId);
+          }
+        }
       }
     } catch (e) {
       if (mounted) {
@@ -1636,11 +1646,20 @@ class _OwnerDashboardScreenState extends State<OwnerDashboardScreen> {
               DateTime? endDt = endStr != null ? DateTime.tryParse(endStr) : null;
               final remainingText = endDt != null ? _calculateRemainingTime(DateTime.now(), endDt) : null;
 
-              return Card(
-                elevation: 0,
-                color: Colors.white,
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12), side: BorderSide(color: Colors.grey.shade200)),
-                child: ListTile(
+              return MouseRegion(
+                onEnter: (_) {
+                  final bId = b['id']?.toString() ?? '';
+                  final oId = (_organization['id'] ?? widget.organization['id'])?.toString() ?? '';
+                  BatchControlCenterScreen.prefetchBatch(bId, oId);
+                },
+                child: Card(
+                  elevation: 0,
+                  color: Colors.white,
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12), side: BorderSide(color: Colors.grey.shade200)),
+                  child: ListTile(
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  hoverColor: const Color(0xFFF8FAFC),
+                  splashColor: Colors.transparent,
                   contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
                   leading: CircleAvatar(
                     backgroundColor: Colors.blue.shade50,
@@ -1730,14 +1749,20 @@ class _OwnerDashboardScreenState extends State<OwnerDashboardScreen> {
                   onTap: () {
                     Navigator.push(
                       context,
-                      MaterialPageRoute(
-                        builder: (_) => BatchControlCenterScreen(
+                      PageRouteBuilder(
+                        transitionDuration: const Duration(milliseconds: 150),
+                        reverseTransitionDuration: const Duration(milliseconds: 120),
+                        pageBuilder: (_, _, _) => BatchControlCenterScreen(
                           organization: widget.organization,
                           batch: b,
                         ),
+                        transitionsBuilder: (_, animation, _, child) {
+                          return FadeTransition(opacity: animation, child: child);
+                        },
                       ),
-                    ).then((_) => _fetchDashboardData());
-                  },
+                      ).then((_) => _fetchDashboardData());
+                    },
+                  ),
                 ),
               );
             },

@@ -118,6 +118,42 @@ class BatchControlCenterScreen extends StatefulWidget {
     required this.batch,
   });
 
+  static final Set<String> _prefetchInFlight = {};
+
+  /// Silently pre-warms the in-memory batch cache in the background so
+  /// opening the Batch Control Center feels instantaneous.
+  static Future<void> prefetchBatch(String batchId, String orgId) async {
+    if (batchId.isEmpty || orgId.isEmpty) return;
+    if (_BatchControlCenterScreenState._globalBatchDataCache.containsKey(batchId)) return;
+    if (_prefetchInFlight.contains(batchId)) return;
+    _prefetchInFlight.add(batchId);
+    try {
+      final results = await Future.wait([
+        supabase.from('class_sessions').select().eq('batch_id', batchId).order('session_date', ascending: true).order('created_at', ascending: true),
+        supabase.from('students').select().eq('batch_id', batchId).order('full_name', ascending: true),
+        supabase.from('batch_teachers').select().eq('batch_id', batchId).order('full_name', ascending: true),
+        supabase.from('organization_levels').select().eq('organization_id', orgId).order('level_order', ascending: true),
+        supabase.from('attendance_records').select('id, session_id, student_id, status, session_date, verification_mode').eq('batch_id', batchId),
+        supabase.from('batch_fee_records').select().eq('batch_id', batchId),
+        supabase.from('assessments').select('*, assessment_results(*)').eq('batch_id', batchId).order('assessment_date', ascending: true),
+      ]);
+
+      _BatchControlCenterScreenState._globalBatchDataCache[batchId] = {
+        'sessions': (results[0] as List).map((e) => Map<String, dynamic>.from(e as Map)).toList(),
+        'students': (results[1] as List).map((e) => Map<String, dynamic>.from(e as Map)).toList(),
+        'teachers': (results[2] as List).map((e) => Map<String, dynamic>.from(e as Map)).toList(),
+        'levels': (results[3] as List).map((e) => Map<String, dynamic>.from(e as Map)).toList(),
+        'allBatchAttendance': (results[4] as List).map((e) => Map<String, dynamic>.from(e as Map)).toList(),
+        'feeRecords': (results[5] as List).map((e) => Map<String, dynamic>.from(e as Map)).toList(),
+        'assessments': (results[6] as List).map((e) => Map<String, dynamic>.from(e as Map)).toList(),
+      };
+    } catch (_) {
+      // Ignore background prefetch errors; normal load will handle them
+    } finally {
+      _prefetchInFlight.remove(batchId);
+    }
+  }
+
   @override
   State<BatchControlCenterScreen> createState() => _BatchControlCenterScreenState();
 }
@@ -768,6 +804,15 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
   }
 
   Map<String, int>? _attendedCountCache;
+  Map<String, Set<String>>? _attendedSessionIdsCache;
+  List<Map<String, dynamic>>? _chronologicalSessionsCache;
+  final Map<String, String> _sessionSubjectCache = {};
+
+  static final RegExp _durationRx = RegExp(r'\(\s*\d+\s*(?:m|min|minutes)?\s*\)', caseSensitive: false);
+  static final RegExp _autoTagRx = RegExp(r'#?\s*\(?\s*subject_auto\s*\)?', caseSensitive: false);
+  static final RegExp _hashNumRx = RegExp(r'#\s*\d+');
+  static final RegExp _trailingPunctRx = RegExp(r'[-:\(\)]+$');
+
   Map<String, int> get _studentAttendedCountMap {
     if (_attendedCountCache != null) return _attendedCountCache!;
     final map = <String, int>{};
@@ -783,8 +828,37 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
     return _attendedCountCache = map;
   }
 
+  Map<String, Set<String>> get _studentAttendedSessionIdsMap {
+    if (_attendedSessionIdsCache != null) return _attendedSessionIdsCache!;
+    final map = <String, Set<String>>{};
+    for (final r in _allBatchAttendance) {
+      final st = (r['status'] ?? '').toString().toLowerCase();
+      if (st == 'present' || st == 'late') {
+        final sId = r['student_id']?.toString();
+        final sessId = r['session_id']?.toString();
+        if (sId != null && sessId != null) {
+          (map[sId] ??= <String>{}).add(sessId);
+        }
+      }
+    }
+    return _attendedSessionIdsCache = map;
+  }
+
   Map<String, DateTime>? _studentJoiningDateCache;
   Map<String, Map<String, dynamic>>? _studentLatestFeePlanCache;
+  Map<String, List<Map<String, dynamic>>>? _feeRecordsByStudentCache;
+
+  Map<String, List<Map<String, dynamic>>> get _feeRecordsByStudentMap {
+    if (_feeRecordsByStudentCache != null) return _feeRecordsByStudentCache!;
+    final map = <String, List<Map<String, dynamic>>>{};
+    for (final r in _feeRecords) {
+      final sId = r['student_id']?.toString();
+      if (sId != null) {
+        (map[sId] ??= <Map<String, dynamic>>[]).add(r);
+      }
+    }
+    return _feeRecordsByStudentCache = map;
+  }
 
   // Global in-memory cache across batch screens for instant 0ms loads
   static final Map<String, Map<String, dynamic>> _globalBatchDataCache = {};
@@ -795,8 +869,12 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
 
   void _invalidateOptimizationCaches() {
     _attendedCountCache = null;
+    _attendedSessionIdsCache = null;
+    _chronologicalSessionsCache = null;
+    _sessionSubjectCache.clear();
     _studentJoiningDateCache = null;
     _studentLatestFeePlanCache = null;
+    _feeRecordsByStudentCache = null;
     _slotNameControllers.clear();
     _invalidateTabCaches();
   }
@@ -1190,13 +1268,31 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
       _levels = List<Map<String, dynamic>>.from(cached['levels'] ?? []);
       _allBatchAttendance = List<Map<String, dynamic>>.from(cached['allBatchAttendance'] ?? []);
       _feeRecords = List<Map<String, dynamic>>.from(cached['feeRecords'] ?? []);
+      _assessments = List<Map<String, dynamic>>.from(cached['assessments'] ?? []);
       _isLoading = false;
       if (_sessions.isNotEmpty && _selectedSession == null) {
-        _selectedSession = _sessions.last;
+        final todayStr = DateTime.now().toIso8601String().substring(0, 10);
+        final todaySession = _sessions.firstWhere(
+          (s) => (s['session_date']?.toString() ?? '').startsWith(todayStr),
+          orElse: () => _sessions.last,
+        );
+        _hydrateSessionFromLocalCache(todaySession);
       }
     }
 
-    _fetchBatchData();
+    // Defer network fetch until after the route transition finishes so the
+    // loading spinner animates smoothly at 60fps on initial open.
+    final bool hasCache = bId.isNotEmpty && _globalBatchDataCache.containsKey(bId);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (hasCache) {
+        _fetchBatchData();
+      } else {
+        Future.delayed(const Duration(milliseconds: 180), () {
+          if (mounted) _fetchBatchData();
+        });
+      }
+    });
 
     // 1-second timer to update countdown for live online attendance windows
     _onlineAttendanceTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
@@ -1369,7 +1465,7 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
 
   Future<void> _fetchBatchData() async {
     // Only show full-screen spinner if we have no cached data at all
-    if (_sessions.isEmpty && _students.isEmpty) {
+    if (_sessions.isEmpty && _students.isEmpty && !_isLoading) {
       setState(() => _isLoading = true);
     }
     final batchId = widget.batch['id'];
@@ -1383,7 +1479,7 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
         supabase.from('students').select().eq('batch_id', batchId).order('full_name', ascending: true),
         supabase.from('batch_teachers').select().eq('batch_id', batchId).order('full_name', ascending: true),
         supabase.from('organization_levels').select().eq('organization_id', orgId).order('level_order', ascending: true),
-        supabase.from('attendance_records').select('id, session_id, student_id, status, session_date').eq('batch_id', batchId),
+        supabase.from('attendance_records').select('id, session_id, student_id, status, session_date, verification_mode').eq('batch_id', batchId),
         supabase.from('batch_fee_records').select().eq('batch_id', batchId),
         supabase.from('assessments').select('*, assessment_results(*)').eq('batch_id', batchId).order('assessment_date', ascending: true),
       ]);
@@ -1425,6 +1521,7 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
 
       if (mounted) {
         _invalidateOptimizationCaches();
+        Map<String, dynamic>? sessionToSelect;
         setState(() {
           _sessions = (sessionsData).map((e) => Map<String, dynamic>.from(e as Map)).toList();
           _students = (studentsData).map((e) => Map<String, dynamic>.from(e as Map)).toList();
@@ -1438,18 +1535,17 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
           // Select today's session or the latest session if available
           if (_sessions.isNotEmpty && _selectedSession == null) {
             final todayStr = DateTime.now().toIso8601String().substring(0, 10);
-            final todaySession = _sessions.firstWhere(
+            sessionToSelect = _sessions.firstWhere(
               (s) => (s['session_date']?.toString() ?? '').startsWith(todayStr),
               orElse: () => _sessions.last,
             );
-            _selectSession(todaySession);
           } else if (_selectedSession != null) {
             // Keep selected session updated with latest data
             final match = _sessions.where((s) => s['id'] == _selectedSession!['id']);
             if (match.isNotEmpty) {
               _selectedSession = match.first;
             } else if (_sessions.isNotEmpty) {
-              _selectSession(_sessions.last);
+              sessionToSelect = _sessions.last;
             }
             // Ensure all loaded students have an attendance entry in temp map
             for (final s in _students) {
@@ -1459,6 +1555,10 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
           }
         });
 
+        if (sessionToSelect != null) {
+          await _selectSession(sessionToSelect!, useLocalCache: true);
+        }
+
         // Store into fast global in-memory cache
         _globalBatchDataCache[batchId.toString()] = {
           'sessions': _sessions,
@@ -1467,6 +1567,7 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
           'levels': _levels,
           'allBatchAttendance': _allBatchAttendance,
           'feeRecords': _feeRecords,
+          'assessments': _assessments,
         };
       }
     } catch (e) {
@@ -1505,10 +1606,49 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
     });
   }
 
+  void _hydrateSessionFromLocalCache(Map<String, dynamic> latestSession) {
+    final targetSessId = latestSession['id']?.toString();
+    final map = <String, String>{};
+    final qrSet = <String>{};
+    final onlineSet = <String>{};
+    for (final r in _allBatchAttendance) {
+      if (r['session_id']?.toString() != targetSessId) continue;
+      final stId = r['student_id']?.toString();
+      final status = r['status']?.toString() ?? 'absent';
+      if (stId != null) {
+        map[stId] = status;
+        if (r['verification_mode'] == 'qr_scan') {
+          qrSet.add(stId);
+        } else if (r['verification_mode'] == 'online_meet') {
+          onlineSet.add(stId);
+        }
+      }
+    }
+    _selectedSession = latestSession;
+    _explorerViewMode = 'session';
+    _attendanceFilterStatus = 'total';
+    _activeCard = 0;
+    _qrVerifiedStudentIds = qrSet;
+    _onlineVerifiedStudentIds = onlineSet;
+    _tempAttendanceStatus.clear();
+    for (final s in _students) {
+      final sId = s['id'].toString();
+      _tempAttendanceStatus[sId] = map[sId] ?? 'absent';
+    }
+  }
+
   // Load attendance records for the selected session
-  Future<void> _selectSession(Map<String, dynamic> session) async {
+  Future<void> _selectSession(Map<String, dynamic> session, {bool useLocalCache = false}) async {
     final idx = _sessions.indexWhere((s) => s['id'] == session['id']);
     final latestSession = idx != -1 ? _sessions[idx] : session;
+
+    if (useLocalCache) {
+      if (!mounted) return;
+      setState(() {
+        _hydrateSessionFromLocalCache(latestSession);
+      });
+      return;
+    }
 
     setState(() {
       _selectedSession = latestSession;
@@ -3073,18 +3213,26 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
   // ==========================================
 
   String _extractSubjectName(Map<String, dynamic> session) {
+    final sessId = session['id']?.toString();
+    if (sessId != null && _sessionSubjectCache.containsKey(sessId)) {
+      return _sessionSubjectCache[sessId]!;
+    }
     String raw = (session['slot_name'] ?? session['title'] ?? '').toString().trim();
     if (raw.isEmpty) raw = (session['title'] ?? '').toString().trim();
-    if (raw.isEmpty) return 'General';
-    // Remove duration like (60m), (45 min), etc.
-    raw = raw.replaceAll(RegExp(r'\(\s*\d+\s*(?:m|min|minutes)?\s*\)', caseSensitive: false), '').trim();
-    // Remove #(subject_auto), (subject_auto), #(auto)
-    raw = raw.replaceAll(RegExp(r'#?\s*\(?\s*subject_auto\s*\)?', caseSensitive: false), '').trim();
-    // Remove #1, #2, # 10, #number
-    raw = raw.replaceAll(RegExp(r'#\s*\d+'), '').trim();
-    // Remove trailing dashes, colons, parentheses
-    raw = raw.replaceAll(RegExp(r'[-:\(\)]+$'), '').trim();
-    return raw.isEmpty ? 'General' : raw;
+    String result;
+    if (raw.isEmpty) {
+      result = 'General';
+    } else {
+      raw = raw.replaceAll(_durationRx, '').trim();
+      raw = raw.replaceAll(_autoTagRx, '').trim();
+      raw = raw.replaceAll(_hashNumRx, '').trim();
+      raw = raw.replaceAll(_trailingPunctRx, '').trim();
+      result = raw.isEmpty ? 'General' : raw;
+    }
+    if (sessId != null) {
+      _sessionSubjectCache[sessId] = result;
+    }
+    return result;
   }
 
   List<String> get _allBatchSubjects {
@@ -3098,6 +3246,7 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
   }
 
   List<Map<String, dynamic>> get _chronologicalSessions {
+    if (_chronologicalSessionsCache != null) return _chronologicalSessionsCache!;
     final list = List<Map<String, dynamic>>.from(_sessions);
     list.sort((a, b) {
       final dateA = a['session_date']?.toString() ?? '';
@@ -3112,7 +3261,7 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
       final createdB = b['created_at']?.toString() ?? '';
       return createdA.compareTo(createdB);
     });
-    return list;
+    return _chronologicalSessionsCache = list;
   }
 
   Map<String, dynamic> _getStudentAttendanceStats(
@@ -3165,11 +3314,10 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
     if (customSessions == null && (scope ?? _sessionStatsScope) == 'all_term') {
       attended = _studentAttendedCountMap[studentId] ?? 0;
     } else {
-      final targetSessionIds = targetSessions.map((s) => s['id'].toString()).toSet();
-      for (final r in _allBatchAttendance) {
-        if (r['student_id']?.toString() == studentId && targetSessionIds.contains(r['session_id']?.toString())) {
-          final st = (r['status'] ?? '').toString().toLowerCase();
-          if (st == 'present' || st == 'late') {
+      final attendedSet = _studentAttendedSessionIdsMap[studentId];
+      if (attendedSet != null && attendedSet.isNotEmpty) {
+        for (final s in targetSessions) {
+          if (attendedSet.contains(s['id'].toString())) {
             attended++;
           }
         }
@@ -3687,7 +3835,19 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
         ],
       ),
       body: _isLoading
-          ? const Center(child: CircularProgressIndicator())
+          ? Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const CircularProgressIndicator(),
+                  const SizedBox(height: 14),
+                  Text(
+                    'Loading $batchName...',
+                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: Colors.blueGrey.shade700),
+                  ),
+                ],
+              ),
+            )
           : Row(
               children: [
                 // 1. Left Sidebar: Explorer (Year -> Month -> Sessions Tree)
