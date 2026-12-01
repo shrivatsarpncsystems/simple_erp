@@ -340,8 +340,19 @@ extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
                                   action: SnackBarAction(
                                     label: 'Go to Assessments',
                                     textColor: Colors.white,
-                                    onPressed: () {
-                                      updateState(() => _activeCard = 6);
+                                    onPressed: () async {
+                                      await Navigator.push(
+                                        context,
+                                        MaterialPageRoute(
+                                          builder: (context) => BatchAssessmentScreen(
+                                            organization: widget.organization,
+                                            batch: widget.batch,
+                                            initialStudents: _students,
+                                            dailySessionTemplates: _getEffectiveDailySessionTemplates(),
+                                          ),
+                                        ),
+                                      );
+                                      _fetchBatchData();
                                     },
                                   ),
                                 ),

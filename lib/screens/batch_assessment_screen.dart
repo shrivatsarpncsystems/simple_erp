@@ -96,13 +96,13 @@ class _BatchAssessmentScreenState extends State<BatchAssessmentScreen> {
 
   List<Map<String, dynamic>> _getDefaultGradeTiers() {
     return [
-      {'letter': 'O', 'modifier': '', 'min_pct': 90.0, 'max_pct': 100.0, 'is_passed': true},
-      {'letter': 'A', 'modifier': '+', 'min_pct': 80.0, 'max_pct': 89.99, 'is_passed': true},
-      {'letter': 'A', 'modifier': '', 'min_pct': 70.0, 'max_pct': 79.99, 'is_passed': true},
-      {'letter': 'B', 'modifier': '+', 'min_pct': 60.0, 'max_pct': 69.99, 'is_passed': true},
-      {'letter': 'B', 'modifier': '', 'min_pct': 50.0, 'max_pct': 59.99, 'is_passed': true},
-      {'letter': 'C', 'modifier': '', 'min_pct': 40.0, 'max_pct': 49.99, 'is_passed': true},
-      {'letter': 'F', 'modifier': '', 'min_pct': 0.0, 'max_pct': 39.99, 'is_passed': false},
+      {'letter': 'O', 'modifier': '', 'min_pct': 90.0, 'max_pct': 100.0},
+      {'letter': 'A', 'modifier': '+', 'min_pct': 80.0, 'max_pct': 89.99},
+      {'letter': 'A', 'modifier': '', 'min_pct': 70.0, 'max_pct': 79.99},
+      {'letter': 'B', 'modifier': '+', 'min_pct': 60.0, 'max_pct': 69.99},
+      {'letter': 'B', 'modifier': '', 'min_pct': 50.0, 'max_pct': 59.99},
+      {'letter': 'C', 'modifier': '', 'min_pct': 40.0, 'max_pct': 49.99, 'min_is_pass': true},
+      {'letter': 'F', 'modifier': '', 'min_pct': 0.0, 'max_pct': 39.99, 'max_is_pass': true},
     ];
   }
 
@@ -111,24 +111,501 @@ class _BatchAssessmentScreenState extends State<BatchAssessmentScreen> {
     List<Map<String, dynamic>> tiers,
     double failBelowPct,
   ) {
-    for (final tier in tiers) {
-      final min = (tier['min_pct'] as num?)?.toDouble() ?? 0.0;
-      final max = (tier['max_pct'] as num?)?.toDouble() ?? 100.0;
+    for (var i = 0; i < tiers.length; i++) {
+      final tier = tiers[i];
+      final bool isSecondToLast = tiers.length >= 2 && i == tiers.length - 2;
+      final bool isLast = tiers.length >= 2 && i == tiers.length - 1;
+      final double min = (isSecondToLast && tier['min_is_pass'] == true)
+          ? failBelowPct
+          : ((tier['min_pct'] as num?)?.toDouble() ?? 0.0);
+      final double max = (isLast && tier['max_is_pass'] == true)
+          ? failBelowPct
+          : ((tier['max_pct'] as num?)?.toDouble() ?? 100.0);
+
       if (pct >= (min - 0.001) && pct <= (max + 0.001)) {
         final l = (tier['letter'] ?? 'C').toString().trim();
         final m = (tier['modifier'] ?? '').toString().trim();
-        final isPassed = pct >= failBelowPct && (tier['is_passed'] != false);
+        final isPassed = pct >= (failBelowPct - 0.001);
         return {
           'grade': '$l$m',
           'is_passed': isPassed,
         };
       }
     }
-    final isPassed = pct >= failBelowPct;
+    final isPassed = pct >= (failBelowPct - 0.001);
     return {
       'grade': isPassed ? 'Pass' : 'Fail',
       'is_passed': isPassed,
     };
+  }
+
+  Map<String, dynamic> _evaluateSessionGrade(
+    Map<String, dynamic> sess,
+    double marks,
+    List<Map<String, dynamic>> commonTiers, {
+    double? intMarks,
+    double? extMarks,
+  }) {
+    final double sMax = (sess['max_marks'] as num?)?.toDouble() ?? 25.0;
+    final double sPass = (sess['passing_marks'] as num?)?.toDouble() ?? 10.0;
+    final double sFailPct = sMax > 0 ? (sPass / sMax) * 100.0 : 0.0;
+    final double pct = sMax > 0 ? (marks / sMax) * 100.0 : 0.0;
+
+    List<Map<String, dynamic>> tiers = commonTiers;
+    if (sess['use_custom_grades'] == true &&
+        sess['grade_tiers'] is List &&
+        (sess['grade_tiers'] as List).isNotEmpty) {
+      tiers = List<Map<String, dynamic>>.from(
+        (sess['grade_tiers'] as List).map((e) => Map<String, dynamic>.from(e as Map)),
+      );
+    }
+
+    final res = _computeGradeForPercentage(pct, tiers, sFailPct);
+    bool passed = (res['is_passed'] == true) && (marks >= sPass);
+    if (sess['has_internal_external'] == true) {
+      final double intPass = (sess['int_pass'] as num?)?.toDouble() ?? 0.0;
+      final double extPass = (sess['ext_pass'] as num?)?.toDouble() ?? 0.0;
+      if ((intMarks ?? 0.0) < intPass || (extMarks ?? 0.0) < extPass) {
+        passed = false;
+      }
+    }
+    return {
+      'grade': res['grade'],
+      'is_passed': passed,
+    };
+  }
+
+  Widget _buildBoundaryField({
+    required double value,
+    required bool canBindPass,
+    required bool isBoundToPass,
+    required double failBelowPct,
+    required String failDisplay,
+    required ValueChanged<double> onManualChanged,
+    required ValueChanged<bool> onModeChanged,
+  }) {
+    if (canBindPass && isBoundToPass) {
+      return SizedBox(
+        height: 32,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 6),
+          decoration: BoxDecoration(
+            color: Colors.amber.shade50,
+            borderRadius: BorderRadius.circular(4),
+            border: Border.all(color: Colors.amber.shade400),
+          ),
+          child: DropdownButtonHideUnderline(
+            child: DropdownButton<String>(
+              value: 'pass',
+              isDense: true,
+              style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFF92400E)),
+              items: [
+                DropdownMenuItem(value: 'pass', child: Text('Pass ($failDisplay%)')),
+                const DropdownMenuItem(value: 'custom', child: Text('Custom %', style: TextStyle(color: Color(0xFF1E293B), fontWeight: FontWeight.normal))),
+              ],
+              onChanged: (v) {
+                if (v == 'custom') {
+                  onModeChanged(false);
+                }
+              },
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        SizedBox(
+          width: 52,
+          height: 32,
+          child: TextFormField(
+            key: ValueKey('manual_${value.toStringAsFixed(1)}_$isBoundToPass'),
+            initialValue: value == value.roundToDouble() ? value.toStringAsFixed(0) : value.toStringAsFixed(1),
+            keyboardType: TextInputType.number,
+            style: const TextStyle(fontSize: 12),
+            decoration: const InputDecoration(
+              isDense: true,
+              contentPadding: EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+              border: OutlineInputBorder(),
+            ),
+            onChanged: (v) {
+              final parsed = double.tryParse(v.trim());
+              if (parsed != null) onManualChanged(parsed);
+            },
+          ),
+        ),
+        if (canBindPass)
+          PopupMenuButton<String>(
+            padding: EdgeInsets.zero,
+            tooltip: 'Switch to Pass ($failDisplay%)',
+            icon: const Icon(Icons.arrow_drop_down_rounded, size: 18, color: Color(0xFF92400E)),
+            onSelected: (v) {
+              if (v == 'pass') onModeChanged(true);
+            },
+            itemBuilder: (_) => [
+              PopupMenuItem(
+                value: 'pass',
+                child: Text('Use Pass ($failDisplay%)', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF92400E))),
+              ),
+            ],
+          ),
+      ],
+    );
+  }
+
+  Widget _buildGradeTiersList({
+    required List<Map<String, dynamic>> gradeTiers,
+    required double failBelowPct,
+    required void Function(VoidCallback fn) setModalState,
+  }) {
+    const gradeLetters = ['O', 'S', 'A', 'B', 'C', 'D', 'E', 'F', 'G', 'P', 'U'];
+    final String failDisplay = failBelowPct == failBelowPct.roundToDouble()
+        ? failBelowPct.toStringAsFixed(0)
+        : failBelowPct.toStringAsFixed(1);
+
+    return Column(
+      children: gradeTiers.asMap().entries.map((entry) {
+        final idx = entry.key;
+        final tier = entry.value;
+        final letter = (tier['letter'] ?? 'A').toString();
+        final modifier = (tier['modifier'] ?? '').toString();
+        final bool isSecondToLast = gradeTiers.length >= 2 && idx == gradeTiers.length - 2;
+        final bool isLast = gradeTiers.length >= 2 && idx == gradeTiers.length - 1;
+        final bool minIsPass = isSecondToLast && tier['min_is_pass'] == true;
+        final bool maxIsPass = isLast && tier['max_is_pass'] == true;
+        final double min = minIsPass ? failBelowPct : ((tier['min_pct'] as num?)?.toDouble() ?? 0.0);
+        final double max = maxIsPass ? failBelowPct : ((tier['max_pct'] as num?)?.toDouble() ?? 100.0);
+
+        final bool isPurePass = min >= (failBelowPct - 0.001);
+        final bool isPureFail = max <= (failBelowPct + 0.001);
+        final String statusLabel = isPurePass ? 'PASS' : (isPureFail ? 'FAIL' : 'PASS ≥$failDisplay%');
+        final MaterialColor statusColor = isPurePass ? Colors.green : (isPureFail ? Colors.red : Colors.amber);
+
+        final effectiveLetters = gradeLetters.contains(letter)
+            ? gradeLetters
+            : [letter, ...gradeLetters];
+
+        return Container(
+          key: ObjectKey(tier),
+          margin: const EdgeInsets.only(bottom: 6),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: Colors.grey.shade200),
+          ),
+          child: Row(
+            children: [
+              SizedBox(
+                width: 72,
+                child: DropdownButtonFormField<String>(
+                  initialValue: letter,
+                  isExpanded: true,
+                  decoration: const InputDecoration(
+                    isDense: true,
+                    labelText: 'Grade',
+                    contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                    border: OutlineInputBorder(),
+                  ),
+                  items: effectiveLetters.map((l) {
+                    return DropdownMenuItem(
+                      value: l,
+                      child: Text(l, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
+                    );
+                  }).toList(),
+                  onChanged: (val) {
+                    if (val != null) setModalState(() => tier['letter'] = val);
+                  },
+                ),
+              ),
+              const SizedBox(width: 6),
+              SizedBox(
+                width: 105,
+                child: DropdownButtonFormField<String>(
+                  initialValue: modifier,
+                  isExpanded: true,
+                  decoration: const InputDecoration(
+                    isDense: true,
+                    labelText: 'Modifier',
+                    contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                    border: OutlineInputBorder(),
+                  ),
+                  items: const [
+                    DropdownMenuItem(value: '', child: Text('None', style: TextStyle(fontSize: 11), overflow: TextOverflow.ellipsis)),
+                    DropdownMenuItem(value: '+', child: Text('+ (Plus)', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 11, color: Colors.green), overflow: TextOverflow.ellipsis)),
+                    DropdownMenuItem(value: '-', child: Text('- (Minus)', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 11, color: Colors.orange), overflow: TextOverflow.ellipsis)),
+                  ],
+                  onChanged: (val) {
+                    if (val != null) setModalState(() => tier['modifier'] = val);
+                  },
+                ),
+              ),
+              const SizedBox(width: 8),
+              Container(
+                width: 42,
+                alignment: Alignment.center,
+                padding: const EdgeInsets.symmetric(vertical: 4),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFF3E8FF),
+                  borderRadius: BorderRadius.circular(6),
+                  border: Border.all(color: const Color(0xFFDDD6FE)),
+                ),
+                child: Text(
+                  '$letter$modifier',
+                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: Color(0xFF7C3AED)),
+                ),
+              ),
+              const SizedBox(width: 10),
+              const Text('From ', style: TextStyle(fontSize: 11, color: Colors.blueGrey)),
+              _buildBoundaryField(
+                value: min,
+                canBindPass: isSecondToLast,
+                isBoundToPass: minIsPass,
+                failBelowPct: failBelowPct,
+                failDisplay: failDisplay,
+                onManualChanged: (val) => setModalState(() => tier['min_pct'] = val),
+                onModeChanged: (bindPass) {
+                  setModalState(() {
+                    tier['min_is_pass'] = bindPass;
+                    if (!bindPass) tier['min_pct'] = failBelowPct;
+                  });
+                },
+              ),
+              Text(minIsPass ? '  To ' : ' %  To ', style: const TextStyle(fontSize: 11, color: Colors.blueGrey)),
+              _buildBoundaryField(
+                value: max,
+                canBindPass: isLast,
+                isBoundToPass: maxIsPass,
+                failBelowPct: failBelowPct,
+                failDisplay: failDisplay,
+                onManualChanged: (val) => setModalState(() => tier['max_pct'] = val),
+                onModeChanged: (bindPass) {
+                  setModalState(() {
+                    tier['max_is_pass'] = bindPass;
+                    if (!bindPass) tier['max_pct'] = failBelowPct;
+                  });
+                },
+              ),
+              if (!maxIsPass)
+                const Text(' %', style: TextStyle(fontSize: 11, color: Colors.blueGrey)),
+              const Spacer(),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: statusColor.shade50,
+                  borderRadius: BorderRadius.circular(4),
+                  border: Border.all(color: statusColor.shade200),
+                ),
+                child: Text(
+                  statusLabel,
+                  style: TextStyle(
+                    fontSize: 10,
+                    fontWeight: FontWeight.bold,
+                    color: statusColor.shade800,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              IconButton(
+                icon: const Icon(Icons.delete_outline_rounded, size: 16, color: Colors.red),
+                onPressed: gradeTiers.length > 1
+                    ? () => setModalState(() => gradeTiers.removeAt(idx))
+                    : null,
+                tooltip: 'Delete Tier',
+              ),
+            ],
+          ),
+        );
+      }).toList(),
+    );
+  }
+
+  void _showSessionGradeScaleDialog(
+    _SessionSlotDraft slot,
+    List<Map<String, dynamic>> commonTiers,
+    bool hasInternalExternal,
+    VoidCallback onParentUpdate,
+  ) {
+    final double sMax = hasInternalExternal
+        ? ((double.tryParse(slot.intMaxCtrl.text.trim()) ?? 0.0) +
+            (double.tryParse(slot.extMaxCtrl.text.trim()) ?? 0.0))
+        : (double.tryParse(slot.maxMarksCtrl.text.trim()) ?? 25.0);
+    final double sPass = hasInternalExternal
+        ? ((double.tryParse(slot.intPassCtrl.text.trim()) ?? 0.0) +
+            (double.tryParse(slot.extPassCtrl.text.trim()) ?? 0.0))
+        : (double.tryParse(slot.passMarksCtrl.text.trim()) ?? 10.0);
+    final double sFailPct = sMax > 0 ? double.parse(((sPass / sMax) * 100.0).toStringAsFixed(2)) : 0.0;
+    final String sFailDisplay = sFailPct == sFailPct.roundToDouble()
+        ? sFailPct.toStringAsFixed(0)
+        : sFailPct.toStringAsFixed(1);
+
+    bool useCustom = slot.useCustomScale;
+    List<Map<String, dynamic>> localTiers = (slot.customGradeTiers.isNotEmpty
+            ? slot.customGradeTiers
+            : commonTiers)
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList();
+
+    showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSubState) {
+          return AlertDialog(
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+            title: Row(
+              children: [
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFF3E8FF),
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: Text(
+                    slot.code,
+                    style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF7C3AED)),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    'Grading Scale — ${slot.nameCtrl.text.trim().isNotEmpty ? slot.nameCtrl.text.trim() : slot.code}',
+                    style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ],
+            ),
+            content: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 680, maxHeight: 540),
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    // Paper Pass/Fail Threshold (Auto from this paper's max & pass marks)
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                      decoration: BoxDecoration(
+                        color: Colors.amber.shade50,
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: Colors.amber.shade200),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(Icons.rule_rounded, size: 16, color: Color(0xFF92400E)),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text.rich(
+                              TextSpan(
+                                children: [
+                                  const TextSpan(
+                                    text: 'Paper Pass / Fail (Auto): ',
+                                    style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFF92400E)),
+                                  ),
+                                  const TextSpan(
+                                    text: 'Fail this paper if below ',
+                                    style: TextStyle(fontSize: 11, color: Color(0xFF1E293B)),
+                                  ),
+                                  TextSpan(
+                                    text: '$sFailDisplay%',
+                                    style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF92400E)),
+                                  ),
+                                  TextSpan(
+                                    text: '  (${sPass.toStringAsFixed(0)} / ${sMax.toStringAsFixed(0)} marks)',
+                                    style: TextStyle(fontSize: 11, color: Colors.blueGrey.shade700),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+
+                    SwitchListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('Use Custom Grading Scale for this Paper', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
+                      subtitle: Text(
+                        useCustom
+                            ? 'This paper uses its own grade percentage ranges below.'
+                            : 'Currently inheriting the Common Grading Scale.',
+                        style: TextStyle(fontSize: 11, color: Colors.blueGrey.shade600),
+                      ),
+                      activeThumbColor: const Color(0xFF7C3AED),
+                      value: useCustom,
+                      onChanged: (val) => setSubState(() => useCustom = val),
+                    ),
+
+                    if (useCustom) ...[
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          const Text('Custom Grade Tiers', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF1E293B))),
+                          const Spacer(),
+                          ElevatedButton.icon(
+                            icon: const Icon(Icons.add, size: 14),
+                            label: const Text('Add Tier', style: TextStyle(fontSize: 11)),
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: const Color(0xFF7C3AED),
+                              foregroundColor: Colors.white,
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
+                            ),
+                            onPressed: () {
+                              setSubState(() {
+                                localTiers.add({
+                                  'letter': 'B',
+                                  'modifier': '',
+                                  'min_pct': 50.0,
+                                  'max_pct': 59.99,
+                                  'is_passed': true,
+                                });
+                              });
+                            },
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      _buildGradeTiersList(
+                        gradeTiers: localTiers,
+                        failBelowPct: sFailPct,
+                        setModalState: setSubState,
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Cancel'),
+              ),
+              ElevatedButton(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFF7C3AED),
+                  foregroundColor: Colors.white,
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                ),
+                onPressed: () {
+                  slot.useCustomScale = useCustom;
+                  if (useCustom) {
+                    slot.customGradeTiers = localTiers;
+                  }
+                  onParentUpdate();
+                  Navigator.pop(ctx);
+                },
+                child: const Text('Apply'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
   }
 
   Future<void> _fetchData() async {
@@ -196,21 +673,17 @@ class _BatchAssessmentScreenState extends State<BatchAssessmentScreen> {
 
     String? selectedLevelId = existing?['promotes_to_level_id']?.toString();
 
-    // Pass / Fail criteria percentage (default 40%)
-    double failBelowPct = 40.0;
-    final failBelowController = TextEditingController(text: '40');
-
-    // Parse existing grade tiers
+    // Parse existing grade tiers & per-paper pass requirement
     List<Map<String, dynamic>> gradeTiers = [];
+    bool requirePassEachPaper = true;
     if (existing?['grade_tiers'] != null) {
       final raw = existing!['grade_tiers'];
       if (raw is Map && raw['tiers'] is List) {
         gradeTiers = List<Map<String, dynamic>>.from(
           (raw['tiers'] as List).map((e) => Map<String, dynamic>.from(e as Map)),
         );
-        if (raw['fail_below'] != null) {
-          failBelowPct = (raw['fail_below'] as num).toDouble();
-          failBelowController.text = failBelowPct.toString().replaceAll('.0', '');
+        if (raw['require_pass_each_paper'] is bool) {
+          requirePassEachPaper = raw['require_pass_each_paper'] as bool;
         }
       } else if (raw is List) {
         gradeTiers = List<Map<String, dynamic>>.from(
@@ -235,6 +708,8 @@ class _BatchAssessmentScreenState extends State<BatchAssessmentScreen> {
         ),
       );
     }
+
+    bool hasInternalExternal = existingSessions.any((s) => s['has_internal_external'] == true);
 
     for (int i = 1; i <= maxSlots; i++) {
       final code = 'S$i';
@@ -266,6 +741,16 @@ class _BatchAssessmentScreenState extends State<BatchAssessmentScreen> {
           (isEditing ? ((existing['max_marks'] as num?)?.toDouble() ?? 25.0) : 25.0);
       final defaultPass = (matchExisting != null ? (matchExisting['passing_marks'] as num?)?.toDouble() : null) ??
           (isEditing ? ((existing['passing_marks'] as num?)?.toDouble() ?? 10.0) : 10.0);
+      final defaultIntMax = (matchExisting != null ? (matchExisting['int_max'] as num?)?.toDouble() : null) ?? 20.0;
+      final defaultIntPass = (matchExisting != null ? (matchExisting['int_pass'] as num?)?.toDouble() : null) ?? 8.0;
+      final defaultExtMax = (matchExisting != null ? (matchExisting['ext_max'] as num?)?.toDouble() : null) ?? 80.0;
+      final defaultExtPass = (matchExisting != null ? (matchExisting['ext_pass'] as num?)?.toDouble() : null) ?? 28.0;
+      final bool useCustom = matchExisting != null && matchExisting['use_custom_grades'] == true;
+      final List<Map<String, dynamic>> slotTiers = (matchExisting != null && matchExisting['grade_tiers'] is List)
+          ? List<Map<String, dynamic>>.from(
+              (matchExisting['grade_tiers'] as List).map((e) => Map<String, dynamic>.from(e as Map)),
+            )
+          : [];
 
       slotDrafts.add(
         _SessionSlotDraft(
@@ -276,9 +761,26 @@ class _BatchAssessmentScreenState extends State<BatchAssessmentScreen> {
           descCtrl: TextEditingController(text: defaultDesc),
           maxMarksCtrl: TextEditingController(text: defaultMax.toString().replaceAll('.0', '')),
           passMarksCtrl: TextEditingController(text: defaultPass.toString().replaceAll('.0', '')),
+          intMaxCtrl: TextEditingController(text: defaultIntMax.toString().replaceAll('.0', '')),
+          intPassCtrl: TextEditingController(text: defaultIntPass.toString().replaceAll('.0', '')),
+          extMaxCtrl: TextEditingController(text: defaultExtMax.toString().replaceAll('.0', '')),
+          extPassCtrl: TextEditingController(text: defaultExtPass.toString().replaceAll('.0', '')),
+          useCustomScale: useCustom,
+          customGradeTiers: slotTiers,
         ),
       );
     }
+
+    final firstSelected = slotDrafts.firstWhere(
+      (s) => s.isSelected,
+      orElse: () => slotDrafts.first,
+    );
+    final universalMaxCtrl = TextEditingController(text: firstSelected.maxMarksCtrl.text);
+    final universalPassCtrl = TextEditingController(text: firstSelected.passMarksCtrl.text);
+    final universalIntMaxCtrl = TextEditingController(text: firstSelected.intMaxCtrl.text);
+    final universalIntPassCtrl = TextEditingController(text: firstSelected.intPassCtrl.text);
+    final universalExtMaxCtrl = TextEditingController(text: firstSelected.extMaxCtrl.text);
+    final universalExtPassCtrl = TextEditingController(text: firstSelected.extPassCtrl.text);
 
     showDialog(
       context: context,
@@ -288,13 +790,26 @@ class _BatchAssessmentScreenState extends State<BatchAssessmentScreen> {
           final selectedSlots = slotDrafts.where((s) => s.isSelected).toList();
           final int selectedCount = selectedSlots.length;
 
-          // Compute live total max marks and passing marks
+          // Compute live total max marks, passing marks, and auto pass/fail %
           double liveTotalMax = 0;
           double liveTotalPass = 0;
           for (final s in selectedSlots) {
-            liveTotalMax += double.tryParse(s.maxMarksCtrl.text.trim()) ?? 0.0;
-            liveTotalPass += double.tryParse(s.passMarksCtrl.text.trim()) ?? 0.0;
+            if (hasInternalExternal) {
+              liveTotalMax += (double.tryParse(s.intMaxCtrl.text.trim()) ?? 0.0) +
+                  (double.tryParse(s.extMaxCtrl.text.trim()) ?? 0.0);
+              liveTotalPass += (double.tryParse(s.intPassCtrl.text.trim()) ?? 0.0) +
+                  (double.tryParse(s.extPassCtrl.text.trim()) ?? 0.0);
+            } else {
+              liveTotalMax += double.tryParse(s.maxMarksCtrl.text.trim()) ?? 0.0;
+              liveTotalPass += double.tryParse(s.passMarksCtrl.text.trim()) ?? 0.0;
+            }
           }
+          final double failBelowPct = liveTotalMax > 0
+              ? double.parse(((liveTotalPass / liveTotalMax) * 100.0).toStringAsFixed(2))
+              : 0.0;
+          final String failBelowDisplay = failBelowPct == failBelowPct.roundToDouble()
+              ? failBelowPct.toStringAsFixed(0)
+              : failBelowPct.toStringAsFixed(1);
 
           return AlertDialog(
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
@@ -510,9 +1025,211 @@ class _BatchAssessmentScreenState extends State<BatchAssessmentScreen> {
                           ),
                           const SizedBox(height: 12),
 
+                          // Universal Max & Passing Marks + Internal/External Split Toggle
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFEFF6FF),
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(color: const Color(0xFFBFDBFE)),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    const Icon(Icons.sync_alt_rounded, size: 16, color: Color(0xFF1E40AF)),
+                                    const SizedBox(width: 8),
+                                    const Expanded(
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            'Universal Marks (Apply to All Papers)',
+                                            style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF1E40AF)),
+                                          ),
+                                          Text(
+                                            'Changing these updates every paper below automatically',
+                                            style: TextStyle(fontSize: 10, color: Color(0xFF3B82F6)),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    const Text(
+                                      'Internal & External',
+                                      style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFF1E293B)),
+                                    ),
+                                    const SizedBox(width: 4),
+                                    Switch(
+                                      value: hasInternalExternal,
+                                      activeThumbColor: const Color(0xFF1E40AF),
+                                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                      onChanged: (val) => setDlgState(() => hasInternalExternal = val),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 8),
+                                if (!hasInternalExternal)
+                                  Row(
+                                    children: [
+                                      Expanded(
+                                        child: TextField(
+                                          controller: universalMaxCtrl,
+                                          keyboardType: TextInputType.number,
+                                          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                                          decoration: const InputDecoration(
+                                            isDense: true,
+                                            filled: true,
+                                            fillColor: Colors.white,
+                                            labelText: 'Max Marks (All)',
+                                            contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                            border: OutlineInputBorder(),
+                                          ),
+                                          onChanged: (val) {
+                                            setDlgState(() {
+                                              for (final s in slotDrafts) {
+                                                s.maxMarksCtrl.text = val;
+                                              }
+                                            });
+                                          },
+                                        ),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Expanded(
+                                        child: TextField(
+                                          controller: universalPassCtrl,
+                                          keyboardType: TextInputType.number,
+                                          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                                          decoration: const InputDecoration(
+                                            isDense: true,
+                                            filled: true,
+                                            fillColor: Colors.white,
+                                            labelText: 'Pass Marks (All)',
+                                            contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                            border: OutlineInputBorder(),
+                                          ),
+                                          onChanged: (val) {
+                                            setDlgState(() {
+                                              for (final s in slotDrafts) {
+                                                s.passMarksCtrl.text = val;
+                                              }
+                                            });
+                                          },
+                                        ),
+                                      ),
+                                    ],
+                                  )
+                                else
+                                  Row(
+                                    children: [
+                                      Expanded(
+                                        child: TextField(
+                                          controller: universalIntMaxCtrl,
+                                          keyboardType: TextInputType.number,
+                                          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                                          decoration: const InputDecoration(
+                                            isDense: true,
+                                            filled: true,
+                                            fillColor: Colors.white,
+                                            labelText: 'Int Max (All)',
+                                            contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                                            border: OutlineInputBorder(),
+                                          ),
+                                          onChanged: (val) {
+                                            setDlgState(() {
+                                              for (final s in slotDrafts) {
+                                                s.intMaxCtrl.text = val;
+                                              }
+                                            });
+                                          },
+                                        ),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Expanded(
+                                        child: TextField(
+                                          controller: universalIntPassCtrl,
+                                          keyboardType: TextInputType.number,
+                                          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                                          decoration: const InputDecoration(
+                                            isDense: true,
+                                            filled: true,
+                                            fillColor: Colors.white,
+                                            labelText: 'Int Pass (All)',
+                                            contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                                            border: OutlineInputBorder(),
+                                          ),
+                                          onChanged: (val) {
+                                            setDlgState(() {
+                                              for (final s in slotDrafts) {
+                                                s.intPassCtrl.text = val;
+                                              }
+                                            });
+                                          },
+                                        ),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Expanded(
+                                        child: TextField(
+                                          controller: universalExtMaxCtrl,
+                                          keyboardType: TextInputType.number,
+                                          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                                          decoration: const InputDecoration(
+                                            isDense: true,
+                                            filled: true,
+                                            fillColor: Colors.white,
+                                            labelText: 'Ext Max (All)',
+                                            contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                                            border: OutlineInputBorder(),
+                                          ),
+                                          onChanged: (val) {
+                                            setDlgState(() {
+                                              for (final s in slotDrafts) {
+                                                s.extMaxCtrl.text = val;
+                                              }
+                                            });
+                                          },
+                                        ),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Expanded(
+                                        child: TextField(
+                                          controller: universalExtPassCtrl,
+                                          keyboardType: TextInputType.number,
+                                          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                                          decoration: const InputDecoration(
+                                            isDense: true,
+                                            filled: true,
+                                            fillColor: Colors.white,
+                                            labelText: 'Ext Pass (All)',
+                                            contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                                            border: OutlineInputBorder(),
+                                          ),
+                                          onChanged: (val) {
+                                            setDlgState(() {
+                                              for (final s in slotDrafts) {
+                                                s.extPassCtrl.text = val;
+                                              }
+                                            });
+                                          },
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(height: 12),
+
                           // Selected Slots Configurations List
                           Column(
                             children: slotDrafts.where((s) => s.isSelected).map((slot) {
+                              final double pIntMax = double.tryParse(slot.intMaxCtrl.text.trim()) ?? 0.0;
+                              final double pIntPass = double.tryParse(slot.intPassCtrl.text.trim()) ?? 0.0;
+                              final double pExtMax = double.tryParse(slot.extMaxCtrl.text.trim()) ?? 0.0;
+                              final double pExtPass = double.tryParse(slot.extPassCtrl.text.trim()) ?? 0.0;
+                              final double pTotMax = pIntMax + pExtMax;
+                              final double pTotPass = pIntPass + pExtPass;
+
                               return Container(
                                 margin: const EdgeInsets.only(bottom: 8),
                                 padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
@@ -521,86 +1238,211 @@ class _BatchAssessmentScreenState extends State<BatchAssessmentScreen> {
                                   borderRadius: BorderRadius.circular(8),
                                   border: Border.all(color: Colors.grey.shade200),
                                 ),
-                                child: Row(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
-                                    // Slot Pill
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                                      decoration: BoxDecoration(
-                                        color: const Color(0xFFEFF6FF),
-                                        borderRadius: BorderRadius.circular(6),
-                                        border: Border.all(color: const Color(0xFFBFDBFE)),
-                                      ),
-                                      child: Text(
-                                        slot.code,
-                                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 11, color: Color(0xFF1E40AF)),
-                                      ),
-                                    ),
-                                    const SizedBox(width: 10),
-                                    // Paper / Subject Name (Editable)
-                                    Expanded(
-                                      flex: 3,
-                                      child: TextField(
-                                        controller: slot.nameCtrl,
-                                        decoration: const InputDecoration(
-                                          isDense: true,
-                                          labelText: 'Paper / Subject Name',
-                                          hintText: 'e.g. English, Maths, S1 Theory',
-                                          contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                                          border: OutlineInputBorder(),
+                                    Row(
+                                      children: [
+                                        // Slot Pill
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                          decoration: BoxDecoration(
+                                            color: const Color(0xFFEFF6FF),
+                                            borderRadius: BorderRadius.circular(6),
+                                            border: Border.all(color: const Color(0xFFBFDBFE)),
+                                          ),
+                                          child: Text(
+                                            slot.code,
+                                            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 11, color: Color(0xFF1E40AF)),
+                                          ),
                                         ),
-                                        onChanged: (_) => setDlgState(() {}),
-                                      ),
-                                    ),
-                                    const SizedBox(width: 8),
-                                    // Description / Syllabus
-                                    Expanded(
-                                      flex: 3,
-                                      child: TextField(
-                                        controller: slot.descCtrl,
-                                        decoration: const InputDecoration(
-                                          isDense: true,
-                                          labelText: 'Syllabus / Notes',
-                                          hintText: 'e.g. Chapters 1-4, Grammar',
-                                          contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                                          border: OutlineInputBorder(),
+                                        const SizedBox(width: 10),
+                                        // Paper / Subject Name (Editable)
+                                        Expanded(
+                                          flex: 3,
+                                          child: TextField(
+                                            controller: slot.nameCtrl,
+                                            decoration: const InputDecoration(
+                                              isDense: true,
+                                              labelText: 'Paper / Subject Name',
+                                              hintText: 'e.g. English, Maths, S1 Theory',
+                                              contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                              border: OutlineInputBorder(),
+                                            ),
+                                            onChanged: (_) => setDlgState(() {}),
+                                          ),
                                         ),
-                                      ),
-                                    ),
-                                    const SizedBox(width: 8),
-                                    // Max Marks
-                                    SizedBox(
-                                      width: 85,
-                                      child: TextField(
-                                        controller: slot.maxMarksCtrl,
-                                        keyboardType: TextInputType.number,
-                                        decoration: const InputDecoration(
-                                          isDense: true,
-                                          labelText: 'Max Marks',
-                                          hintText: '25',
-                                          contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-                                          border: OutlineInputBorder(),
+                                        const SizedBox(width: 8),
+                                        // Description / Syllabus
+                                        Expanded(
+                                          flex: 3,
+                                          child: TextField(
+                                            controller: slot.descCtrl,
+                                            decoration: const InputDecoration(
+                                              isDense: true,
+                                              labelText: 'Syllabus / Notes',
+                                              hintText: 'e.g. Chapters 1-4, Grammar',
+                                              contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                              border: OutlineInputBorder(),
+                                            ),
+                                          ),
                                         ),
-                                        onChanged: (_) => setDlgState(() {}),
-                                      ),
-                                    ),
-                                    const SizedBox(width: 8),
-                                    // Pass Marks
-                                    SizedBox(
-                                      width: 85,
-                                      child: TextField(
-                                        controller: slot.passMarksCtrl,
-                                        keyboardType: TextInputType.number,
-                                        decoration: const InputDecoration(
-                                          isDense: true,
-                                          labelText: 'Pass Marks',
-                                          hintText: '10',
-                                          contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-                                          border: OutlineInputBorder(),
+                                        if (!hasInternalExternal) ...[
+                                          const SizedBox(width: 8),
+                                          SizedBox(
+                                            width: 95,
+                                            child: TextField(
+                                              controller: slot.maxMarksCtrl,
+                                              keyboardType: TextInputType.number,
+                                              decoration: const InputDecoration(
+                                                isDense: true,
+                                                labelText: 'Max Marks',
+                                                hintText: '25',
+                                                contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                                                border: OutlineInputBorder(),
+                                              ),
+                                              onChanged: (_) => setDlgState(() {}),
+                                            ),
+                                          ),
+                                          const SizedBox(width: 8),
+                                          SizedBox(
+                                            width: 95,
+                                            child: TextField(
+                                              controller: slot.passMarksCtrl,
+                                              keyboardType: TextInputType.number,
+                                              decoration: const InputDecoration(
+                                                isDense: true,
+                                                labelText: 'Pass Marks',
+                                                hintText: '10',
+                                                contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                                                border: OutlineInputBorder(),
+                                              ),
+                                              onChanged: (_) => setDlgState(() {}),
+                                            ),
+                                          ),
+                                        ],
+                                        const SizedBox(width: 8),
+                                        // Per-Paper Grade Scale Button
+                                        Tooltip(
+                                          message: slot.useCustomScale
+                                              ? 'Custom grading scale active for ${slot.code}. Click to edit or reset.'
+                                              : 'Using Common Grading Scale. Click to customize for ${slot.code}.',
+                                          child: InkWell(
+                                            onTap: () => _showSessionGradeScaleDialog(
+                                              slot,
+                                              gradeTiers,
+                                              hasInternalExternal,
+                                              () => setDlgState(() {}),
+                                            ),
+                                            borderRadius: BorderRadius.circular(6),
+                                            child: Container(
+                                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+                                              decoration: BoxDecoration(
+                                                color: slot.useCustomScale ? const Color(0xFFF3E8FF) : const Color(0xFFF8FAFC),
+                                                borderRadius: BorderRadius.circular(6),
+                                                border: Border.all(
+                                                  color: slot.useCustomScale ? const Color(0xFF7C3AED) : Colors.blueGrey.shade200,
+                                                ),
+                                              ),
+                                              child: Row(
+                                                mainAxisSize: MainAxisSize.min,
+                                                children: [
+                                                  Icon(
+                                                    Icons.grade_rounded,
+                                                    size: 13,
+                                                    color: slot.useCustomScale ? const Color(0xFF7C3AED) : Colors.blueGrey.shade600,
+                                                  ),
+                                                  const SizedBox(width: 4),
+                                                  Text(
+                                                    slot.useCustomScale ? 'Custom' : 'Common',
+                                                    style: TextStyle(
+                                                      fontSize: 10,
+                                                      fontWeight: FontWeight.bold,
+                                                      color: slot.useCustomScale ? const Color(0xFF7C3AED) : Colors.blueGrey.shade700,
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                          ),
                                         ),
-                                        onChanged: (_) => setDlgState(() {}),
-                                      ),
+                                      ],
                                     ),
+                                    if (hasInternalExternal) ...[
+                                      const SizedBox(height: 8),
+                                      Row(
+                                        children: [
+                                          const SizedBox(width: 42),
+                                          Expanded(
+                                            child: TextField(
+                                              controller: slot.intMaxCtrl,
+                                              keyboardType: TextInputType.number,
+                                              decoration: const InputDecoration(
+                                                isDense: true,
+                                                labelText: 'Int Max',
+                                                contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+                                                border: OutlineInputBorder(),
+                                              ),
+                                              onChanged: (_) => setDlgState(() {}),
+                                            ),
+                                          ),
+                                          const SizedBox(width: 8),
+                                          Expanded(
+                                            child: TextField(
+                                              controller: slot.intPassCtrl,
+                                              keyboardType: TextInputType.number,
+                                              decoration: const InputDecoration(
+                                                isDense: true,
+                                                labelText: 'Int Pass',
+                                                contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+                                                border: OutlineInputBorder(),
+                                              ),
+                                              onChanged: (_) => setDlgState(() {}),
+                                            ),
+                                          ),
+                                          const SizedBox(width: 8),
+                                          Expanded(
+                                            child: TextField(
+                                              controller: slot.extMaxCtrl,
+                                              keyboardType: TextInputType.number,
+                                              decoration: const InputDecoration(
+                                                isDense: true,
+                                                labelText: 'Ext Max',
+                                                contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+                                                border: OutlineInputBorder(),
+                                              ),
+                                              onChanged: (_) => setDlgState(() {}),
+                                            ),
+                                          ),
+                                          const SizedBox(width: 8),
+                                          Expanded(
+                                            child: TextField(
+                                              controller: slot.extPassCtrl,
+                                              keyboardType: TextInputType.number,
+                                              decoration: const InputDecoration(
+                                                isDense: true,
+                                                labelText: 'Ext Pass',
+                                                contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+                                                border: OutlineInputBorder(),
+                                              ),
+                                              onChanged: (_) => setDlgState(() {}),
+                                            ),
+                                          ),
+                                          const SizedBox(width: 10),
+                                          Container(
+                                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                                            decoration: BoxDecoration(
+                                              color: const Color(0xFFEFF6FF),
+                                              borderRadius: BorderRadius.circular(6),
+                                            ),
+                                            child: Text(
+                                              'Total: ${pTotMax.toStringAsFixed(0)} (Pass ${pTotPass.toStringAsFixed(0)})',
+                                              style: const TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Color(0xFF1E40AF)),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ],
                                   ],
                                 ),
                               );
@@ -659,8 +1501,6 @@ class _BatchAssessmentScreenState extends State<BatchAssessmentScreen> {
                                 onPressed: () {
                                   setDlgState(() {
                                     gradeTiers = _getDefaultGradeTiers();
-                                    failBelowPct = 40.0;
-                                    failBelowController.text = '40';
                                   });
                                 },
                               ),
@@ -696,9 +1536,9 @@ class _BatchAssessmentScreenState extends State<BatchAssessmentScreen> {
                           ),
                           const SizedBox(height: 10),
 
-                          // Pass/Fail Condition Banner
+                          // Pass/Fail Condition Banner (Auto-calculated from Max & Pass Marks)
                           Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
                             decoration: BoxDecoration(
                               color: Colors.amber.shade50,
                               borderRadius: BorderRadius.circular(8),
@@ -708,188 +1548,58 @@ class _BatchAssessmentScreenState extends State<BatchAssessmentScreen> {
                               children: [
                                 const Icon(Icons.rule_rounded, size: 16, color: Color(0xFF92400E)),
                                 const SizedBox(width: 8),
-                                const Text(
-                                  'Pass / Fail Threshold: ',
-                                  style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFF92400E)),
-                                ),
-                                const Text('Fail student if overall score is below ', style: TextStyle(fontSize: 11)),
-                                SizedBox(
-                                  width: 55,
-                                  height: 30,
-                                  child: TextField(
-                                    controller: failBelowController,
-                                    keyboardType: TextInputType.number,
-                                    style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
-                                    decoration: const InputDecoration(
-                                      isDense: true,
-                                      contentPadding: EdgeInsets.symmetric(horizontal: 6, vertical: 6),
-                                      border: OutlineInputBorder(),
+                                Expanded(
+                                  child: Text.rich(
+                                    TextSpan(
+                                      children: [
+                                        const TextSpan(
+                                          text: 'Pass / Fail Threshold (Auto): ',
+                                          style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFF92400E)),
+                                        ),
+                                        const TextSpan(
+                                          text: 'Fail student if overall score is below ',
+                                          style: TextStyle(fontSize: 11, color: Color(0xFF1E293B)),
+                                        ),
+                                        TextSpan(
+                                          text: '$failBelowDisplay%',
+                                          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF92400E)),
+                                        ),
+                                        TextSpan(
+                                          text: '  (${liveTotalPass.toStringAsFixed(0)} / ${liveTotalMax.toStringAsFixed(0)} marks)',
+                                          style: TextStyle(fontSize: 11, color: Colors.blueGrey.shade700),
+                                        ),
+                                      ],
                                     ),
-                                    onChanged: (val) {
-                                      final v = double.tryParse(val.trim());
-                                      if (v != null) {
-                                        setDlgState(() => failBelowPct = v);
-                                      }
-                                    },
                                   ),
                                 ),
-                                const Text(' %', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
                               ],
                             ),
                           ),
+                          if (selectedCount > 1) ...[
+                            const SizedBox(height: 6),
+                            CheckboxListTile(
+                              dense: true,
+                              contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+                              controlAffinity: ListTileControlAffinity.leading,
+                              title: const Text(
+                                'Require student to pass every selected paper individually',
+                                style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFF1E293B)),
+                              ),
+                              subtitle: Text(
+                                'If checked, failing any single paper marks the overall result as FAIL even if total marks are above $failBelowDisplay%.',
+                                style: TextStyle(fontSize: 10, color: Colors.blueGrey.shade600),
+                              ),
+                              value: requirePassEachPaper,
+                              onChanged: (val) => setDlgState(() => requirePassEachPaper = val ?? true),
+                            ),
+                          ],
                           const SizedBox(height: 10),
 
-                          // Grade Tiers Rows
-                          Column(
-                            children: gradeTiers.asMap().entries.map((entry) {
-                              final idx = entry.key;
-                              final tier = entry.value;
-                              final letter = (tier['letter'] ?? 'A').toString();
-                              final modifier = (tier['modifier'] ?? '').toString();
-                              final min = (tier['min_pct'] as num?)?.toDouble() ?? 0.0;
-                              final max = (tier['max_pct'] as num?)?.toDouble() ?? 100.0;
-                              final bool isPassTier = min >= failBelowPct;
-
-                              return Container(
-                                margin: const EdgeInsets.only(bottom: 6),
-                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                                decoration: BoxDecoration(
-                                  color: Colors.white,
-                                  borderRadius: BorderRadius.circular(8),
-                                  border: Border.all(color: Colors.grey.shade200),
-                                ),
-                                child: Row(
-                                  children: [
-                                    // Alphabet Selector
-                                    SizedBox(
-                                      width: 65,
-                                      child: DropdownButtonFormField<String>(
-                                        initialValue: ['O', 'A', 'B', 'C', 'D', 'E', 'F'].contains(letter) ? letter : 'A',
-                                        decoration: const InputDecoration(
-                                          isDense: true,
-                                          labelText: 'Grade',
-                                          contentPadding: EdgeInsets.symmetric(horizontal: 6, vertical: 6),
-                                          border: OutlineInputBorder(),
-                                        ),
-                                        items: ['O', 'A', 'B', 'C', 'D', 'E', 'F'].map((l) {
-                                          return DropdownMenuItem(value: l, child: Text(l, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12)));
-                                        }).toList(),
-                                        onChanged: (val) {
-                                          if (val != null) setDlgState(() => tier['letter'] = val);
-                                        },
-                                      ),
-                                    ),
-                                    const SizedBox(width: 6),
-                                    // Modifier Selector (+, -, none)
-                                    SizedBox(
-                                      width: 75,
-                                      child: DropdownButtonFormField<String>(
-                                        initialValue: modifier,
-                                        decoration: const InputDecoration(
-                                          isDense: true,
-                                          labelText: 'Modifier',
-                                          contentPadding: EdgeInsets.symmetric(horizontal: 6, vertical: 6),
-                                          border: OutlineInputBorder(),
-                                        ),
-                                        items: const [
-                                          DropdownMenuItem(value: '', child: Text('None', style: TextStyle(fontSize: 11))),
-                                          DropdownMenuItem(value: '+', child: Text('+ (Plus)', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 11, color: Colors.green))),
-                                          DropdownMenuItem(value: '-', child: Text('- (Minus)', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 11, color: Colors.orange))),
-                                        ],
-                                        onChanged: (val) {
-                                          if (val != null) setDlgState(() => tier['modifier'] = val);
-                                        },
-                                      ),
-                                    ),
-                                    const SizedBox(width: 8),
-                                    // Preview Badge
-                                    Container(
-                                      width: 42,
-                                      alignment: Alignment.center,
-                                      padding: const EdgeInsets.symmetric(vertical: 4),
-                                      decoration: BoxDecoration(
-                                        color: const Color(0xFFF3E8FF),
-                                        borderRadius: BorderRadius.circular(6),
-                                        border: Border.all(color: const Color(0xFFDDD6FE)),
-                                      ),
-                                      child: Text(
-                                        '$letter$modifier',
-                                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: Color(0xFF7C3AED)),
-                                      ),
-                                    ),
-                                    const SizedBox(width: 12),
-                                    // Min Percentage %
-                                    const Text('From ', style: TextStyle(fontSize: 11, color: Colors.blueGrey)),
-                                    SizedBox(
-                                      width: 55,
-                                      height: 32,
-                                      child: TextFormField(
-                                        initialValue: min.toStringAsFixed(0),
-                                        keyboardType: TextInputType.number,
-                                        style: const TextStyle(fontSize: 12),
-                                        decoration: const InputDecoration(
-                                          isDense: true,
-                                          contentPadding: EdgeInsets.symmetric(horizontal: 6, vertical: 6),
-                                          border: OutlineInputBorder(),
-                                        ),
-                                        onChanged: (v) {
-                                          final val = double.tryParse(v.trim());
-                                          if (val != null) tier['min_pct'] = val;
-                                        },
-                                      ),
-                                    ),
-                                    const Text(' %   To ', style: TextStyle(fontSize: 11, color: Colors.blueGrey)),
-                                    // Max Percentage %
-                                    SizedBox(
-                                      width: 55,
-                                      height: 32,
-                                      child: TextFormField(
-                                        initialValue: max.toStringAsFixed(0),
-                                        keyboardType: TextInputType.number,
-                                        style: const TextStyle(fontSize: 12),
-                                        decoration: const InputDecoration(
-                                          isDense: true,
-                                          contentPadding: EdgeInsets.symmetric(horizontal: 6, vertical: 6),
-                                          border: OutlineInputBorder(),
-                                        ),
-                                        onChanged: (v) {
-                                          final val = double.tryParse(v.trim());
-                                          if (val != null) tier['max_pct'] = val;
-                                        },
-                                      ),
-                                    ),
-                                    const Text(' %', style: TextStyle(fontSize: 11, color: Colors.blueGrey)),
-                                    const Spacer(),
-                                    // Pass / Fail badge
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                                      decoration: BoxDecoration(
-                                        color: isPassTier ? Colors.green.shade50 : Colors.red.shade50,
-                                        borderRadius: BorderRadius.circular(4),
-                                        border: Border.all(color: isPassTier ? Colors.green.shade200 : Colors.red.shade200),
-                                      ),
-                                      child: Text(
-                                        isPassTier ? 'PASS' : 'FAIL',
-                                        style: TextStyle(
-                                          fontSize: 10,
-                                          fontWeight: FontWeight.bold,
-                                          color: isPassTier ? Colors.green.shade800 : Colors.red.shade800,
-                                        ),
-                                      ),
-                                    ),
-                                    const SizedBox(width: 8),
-                                    // Delete Tier Button
-                                    IconButton(
-                                      icon: const Icon(Icons.delete_outline_rounded, size: 16, color: Colors.red),
-                                      onPressed: gradeTiers.length > 1
-                                          ? () => setDlgState(() => gradeTiers.removeAt(idx))
-                                          : null,
-                                      tooltip: 'Delete Tier',
-                                    ),
-                                  ],
-                                ),
-                              );
-                            }).toList(),
+                          // Grade Tiers Rows (Common Scale)
+                          _buildGradeTiersList(
+                            gradeTiers: gradeTiers,
+                            failBelowPct: failBelowPct,
+                            setModalState: setDlgState,
                           ),
                         ],
                       ),
@@ -962,20 +1672,38 @@ class _BatchAssessmentScreenState extends State<BatchAssessmentScreen> {
                   final List<Map<String, dynamic>> sessionsConfigPayload = [];
                   for (final s in selectedSlots) {
                     final name = s.nameCtrl.text.trim().isNotEmpty ? s.nameCtrl.text.trim() : s.code;
-                    final maxM = double.tryParse(s.maxMarksCtrl.text.trim()) ?? 25.0;
-                    final passM = double.tryParse(s.passMarksCtrl.text.trim()) ?? 10.0;
+                    final double intMax = double.tryParse(s.intMaxCtrl.text.trim()) ?? 20.0;
+                    final double intPass = double.tryParse(s.intPassCtrl.text.trim()) ?? 8.0;
+                    final double extMax = double.tryParse(s.extMaxCtrl.text.trim()) ?? 80.0;
+                    final double extPass = double.tryParse(s.extPassCtrl.text.trim()) ?? 28.0;
+                    final double maxM = hasInternalExternal
+                        ? (intMax + extMax)
+                        : (double.tryParse(s.maxMarksCtrl.text.trim()) ?? 25.0);
+                    final double passM = hasInternalExternal
+                        ? (intPass + extPass)
+                        : (double.tryParse(s.passMarksCtrl.text.trim()) ?? 10.0);
                     sessionsConfigPayload.add({
                       'slot': s.slot,
                       'code': s.code,
                       'name': name,
                       'description': s.descCtrl.text.trim(),
+                      'has_internal_external': hasInternalExternal,
+                      if (hasInternalExternal) ...{
+                        'int_max': intMax,
+                        'int_pass': intPass,
+                        'ext_max': extMax,
+                        'ext_pass': extPass,
+                      },
                       'max_marks': maxM,
                       'passing_marks': passM,
+                      'use_custom_grades': s.useCustomScale,
+                      if (s.useCustomScale) 'grade_tiers': s.customGradeTiers,
                     });
                   }
 
                   final gradeTiersPayload = {
                     'fail_below': failBelowPct,
+                    'require_pass_each_paper': requirePassEachPaper,
                     'tiers': gradeTiers,
                   };
 
@@ -1141,6 +1869,7 @@ class _BatchAssessmentScreenState extends State<BatchAssessmentScreen> {
     // Parse grade tiers
     List<Map<String, dynamic>> gradeTiers = [];
     double failBelowPct = 40.0;
+    bool requirePassEachPaper = true;
     if (assessment['grade_tiers'] != null) {
       final raw = assessment['grade_tiers'];
       if (raw is Map && raw['tiers'] is List) {
@@ -1149,6 +1878,9 @@ class _BatchAssessmentScreenState extends State<BatchAssessmentScreen> {
         );
         if (raw['fail_below'] != null) {
           failBelowPct = (raw['fail_below'] as num).toDouble();
+        }
+        if (raw['require_pass_each_paper'] is bool) {
+          requirePassEachPaper = raw['require_pass_each_paper'] as bool;
         }
       } else if (raw is List) {
         gradeTiers = List<Map<String, dynamic>>.from(
@@ -1169,6 +1901,8 @@ class _BatchAssessmentScreenState extends State<BatchAssessmentScreen> {
 
     // Controllers map: studentId -> sessionCode -> TextEditingController
     final Map<String, Map<String, TextEditingController>> sessionMarksControllers = {};
+    final Map<String, Map<String, TextEditingController>> sessionIntControllers = {};
+    final Map<String, Map<String, TextEditingController>> sessionExtControllers = {};
     final Map<String, TextEditingController> remarksControllers = {};
 
     for (final st in _students) {
@@ -1179,11 +1913,17 @@ class _BatchAssessmentScreenState extends State<BatchAssessmentScreen> {
           : <String, dynamic>{};
 
       sessionMarksControllers[sId] = {};
+      sessionIntControllers[sId] = {};
+      sessionExtControllers[sId] = {};
       for (final sess in sessions) {
         final code = sess['code']?.toString() ?? 'S1';
         dynamic existingMark;
+        dynamic existingInt;
+        dynamic existingExt;
         if (sessionScores.containsKey(code)) {
           existingMark = sessionScores[code]?['marks'];
+          existingInt = sessionScores[code]?['int_marks'];
+          existingExt = sessionScores[code]?['ext_marks'];
         } else if (sessions.length == 1 && existingResult?['marks_obtained'] != null) {
           existingMark = existingResult!['marks_obtained'];
         }
@@ -1191,6 +1931,16 @@ class _BatchAssessmentScreenState extends State<BatchAssessmentScreen> {
         sessionMarksControllers[sId]![code] = TextEditingController(
           text: existingMark != null
               ? existingMark.toString().replaceAll('.00', '').replaceAll('.0', '')
+              : '',
+        );
+        sessionIntControllers[sId]![code] = TextEditingController(
+          text: existingInt != null
+              ? existingInt.toString().replaceAll('.00', '').replaceAll('.0', '')
+              : '',
+        );
+        sessionExtControllers[sId]![code] = TextEditingController(
+          text: existingExt != null
+              ? existingExt.toString().replaceAll('.00', '').replaceAll('.0', '')
               : '',
         );
       }
@@ -1209,22 +1959,56 @@ class _BatchAssessmentScreenState extends State<BatchAssessmentScreen> {
           final studentTotalMarks = <String, double>{};
           final studentPassedMap = <String, bool>{};
           final studentGradeMap = <String, String>{};
+          final studentPaperGrades = <String, Map<String, String>>{};
+          final studentPaperPassed = <String, Map<String, bool>>{};
 
           for (final st in _students) {
             final sId = st['id']?.toString() ?? '';
             final controllers = sessionMarksControllers[sId];
+            final intCtrls = sessionIntControllers[sId];
+            final extCtrls = sessionExtControllers[sId];
             if (controllers == null) continue;
 
             double sum = 0;
             bool hasAnyMark = false;
+            bool allPapersPassed = true;
+            studentPaperGrades[sId] = {};
+            studentPaperPassed[sId] = {};
 
             for (final sess in sessions) {
               final code = sess['code']?.toString() ?? 'S1';
-              final txt = controllers[code]?.text.trim() ?? '';
-              final val = double.tryParse(txt);
-              if (val != null) {
-                sum += val;
-                hasAnyMark = true;
+              final bool isIntExt = sess['has_internal_external'] == true;
+              if (isIntExt) {
+                final iVal = double.tryParse(intCtrls?[code]?.text.trim() ?? '');
+                final eVal = double.tryParse(extCtrls?[code]?.text.trim() ?? '');
+                if (iVal != null || eVal != null) {
+                  final double paperTotal = (iVal ?? 0.0) + (eVal ?? 0.0);
+                  sum += paperTotal;
+                  hasAnyMark = true;
+                  final paperEval = _evaluateSessionGrade(
+                    sess,
+                    paperTotal,
+                    gradeTiers,
+                    intMarks: iVal ?? 0.0,
+                    extMarks: eVal ?? 0.0,
+                  );
+                  final bool pPass = paperEval['is_passed'] == true;
+                  studentPaperGrades[sId]![code] = paperEval['grade'] as String;
+                  studentPaperPassed[sId]![code] = pPass;
+                  if (!pPass) allPapersPassed = false;
+                }
+              } else {
+                final txt = controllers[code]?.text.trim() ?? '';
+                final val = double.tryParse(txt);
+                if (val != null) {
+                  sum += val;
+                  hasAnyMark = true;
+                  final paperEval = _evaluateSessionGrade(sess, val, gradeTiers);
+                  final bool pPass = paperEval['is_passed'] == true;
+                  studentPaperGrades[sId]![code] = paperEval['grade'] as String;
+                  studentPaperPassed[sId]![code] = pPass;
+                  if (!pPass) allPapersPassed = false;
+                }
               }
             }
 
@@ -1233,7 +2017,9 @@ class _BatchAssessmentScreenState extends State<BatchAssessmentScreen> {
               final pct = overallMaxMarks > 0 ? (sum / overallMaxMarks * 100) : 0.0;
               final gradeRes = _computeGradeForPercentage(pct, gradeTiers, failBelowPct);
               studentGradeMap[sId] = gradeRes['grade'] as String;
-              studentPassedMap[sId] = gradeRes['is_passed'] as bool;
+              final bool overallPass = (gradeRes['is_passed'] == true) &&
+                  (!requirePassEachPaper || allPapersPassed);
+              studentPassedMap[sId] = overallPass;
             }
           }
 
@@ -1385,7 +2171,12 @@ class _BatchAssessmentScreenState extends State<BatchAssessmentScreen> {
                         child: SingleChildScrollView(
                           scrollDirection: Axis.horizontal,
                           child: SizedBox(
-                            width: 500.0 + (sessions.length * 115.0) + 480.0,
+                            width: 500.0 +
+                                sessions.fold<double>(
+                                  0.0,
+                                  (acc, s) => acc + (s['has_internal_external'] == true ? 215.0 : 145.0),
+                                ) +
+                                480.0,
                             child: Column(
                               children: [
                                 // Table Header Row
@@ -1401,14 +2192,23 @@ class _BatchAssessmentScreenState extends State<BatchAssessmentScreen> {
                                         final code = sess['code'] ?? 'S1';
                                         final name = sess['name'] ?? code;
                                         final max = sess['max_marks'] ?? 25;
+                                        final pass = sess['passing_marks'] ?? 10;
+                                        final isCustom = sess['use_custom_grades'] == true;
+                                        final isIntExt = sess['has_internal_external'] == true;
                                         return SizedBox(
-                                          width: 115,
+                                          width: isIntExt ? 215.0 : 145.0,
                                           child: Column(
                                             crossAxisAlignment: CrossAxisAlignment.start,
                                             mainAxisSize: MainAxisSize.min,
                                             children: [
                                               Text(name, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 11, color: Color(0xFF1E40AF)), overflow: TextOverflow.ellipsis),
-                                              Text('Max: $max', style: TextStyle(fontSize: 10, color: Colors.blueGrey.shade600)),
+                                              Text(
+                                                isIntExt
+                                                    ? 'Int ${sess['int_max'] ?? 20} + Ext ${sess['ext_max'] ?? 80} (Tot $max)${isCustom ? ' ★' : ''}'
+                                                    : 'Max: $max • Pass: $pass${isCustom ? ' ★' : ''}',
+                                                style: TextStyle(fontSize: 10, color: isCustom ? const Color(0xFF7C3AED) : Colors.blueGrey.shade600),
+                                                overflow: TextOverflow.ellipsis,
+                                              ),
                                             ],
                                           ),
                                         );
@@ -1482,23 +2282,119 @@ class _BatchAssessmentScreenState extends State<BatchAssessmentScreen> {
                                             ...sessions.map((sess) {
                                               final code = sess['code'] ?? 'S1';
                                               final maxM = sess['max_marks'] ?? 25;
+                                              final isIntExt = sess['has_internal_external'] == true;
                                               final ctrl = sessionMarksControllers[sId]?[code];
-                                              return SizedBox(
-                                                width: 115,
-                                                child: Padding(
-                                                  padding: const EdgeInsets.only(right: 14),
-                                                  child: TextField(
-                                                    controller: ctrl,
-                                                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                                                    decoration: InputDecoration(
-                                                      isDense: true,
-                                                      hintText: '0',
-                                                      suffixText: '/$maxM',
-                                                      suffixStyle: TextStyle(fontSize: 10, color: Colors.blueGrey.shade400),
-                                                      contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-                                                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(6)),
+                                              final intCtrl = sessionIntControllers[sId]?[code];
+                                              final extCtrl = sessionExtControllers[sId]?[code];
+                                              final pGrade = studentPaperGrades[sId]?[code];
+                                              final pPassed = studentPaperPassed[sId]?[code] ?? true;
+
+                                              if (isIntExt) {
+                                                final intMax = sess['int_max'] ?? 20;
+                                                final extMax = sess['ext_max'] ?? 80;
+                                                return SizedBox(
+                                                  width: 215,
+                                                  child: Padding(
+                                                    padding: const EdgeInsets.only(right: 12),
+                                                    child: Row(
+                                                      children: [
+                                                        Expanded(
+                                                          child: TextField(
+                                                            controller: intCtrl,
+                                                            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                                            decoration: InputDecoration(
+                                                              isDense: true,
+                                                              hintText: 'Int',
+                                                              suffixText: '/$intMax',
+                                                              suffixStyle: TextStyle(fontSize: 9, color: Colors.blueGrey.shade400),
+                                                              contentPadding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+                                                              border: OutlineInputBorder(borderRadius: BorderRadius.circular(6)),
+                                                            ),
+                                                            onChanged: (_) => setSheetState(() {}),
+                                                          ),
+                                                        ),
+                                                        const SizedBox(width: 4),
+                                                        Expanded(
+                                                          child: TextField(
+                                                            controller: extCtrl,
+                                                            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                                            decoration: InputDecoration(
+                                                              isDense: true,
+                                                              hintText: 'Ext',
+                                                              suffixText: '/$extMax',
+                                                              suffixStyle: TextStyle(fontSize: 9, color: Colors.blueGrey.shade400),
+                                                              contentPadding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+                                                              border: OutlineInputBorder(borderRadius: BorderRadius.circular(6)),
+                                                            ),
+                                                            onChanged: (_) => setSheetState(() {}),
+                                                          ),
+                                                        ),
+                                                        if (pGrade != null) ...[
+                                                          const SizedBox(width: 4),
+                                                          Container(
+                                                            padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 3),
+                                                            decoration: BoxDecoration(
+                                                              color: pPassed ? Colors.green.shade50 : Colors.red.shade50,
+                                                              borderRadius: BorderRadius.circular(4),
+                                                              border: Border.all(color: pPassed ? Colors.green.shade300 : Colors.red.shade300),
+                                                            ),
+                                                            child: Text(
+                                                              pGrade,
+                                                              style: TextStyle(
+                                                                fontSize: 10,
+                                                                fontWeight: FontWeight.bold,
+                                                                color: pPassed ? Colors.green.shade800 : Colors.red.shade800,
+                                                              ),
+                                                            ),
+                                                          ),
+                                                        ],
+                                                      ],
                                                     ),
-                                                    onChanged: (_) => setSheetState(() {}),
+                                                  ),
+                                                );
+                                              }
+
+                                              return SizedBox(
+                                                width: 145,
+                                                child: Padding(
+                                                  padding: const EdgeInsets.only(right: 12),
+                                                  child: Row(
+                                                    children: [
+                                                      Expanded(
+                                                        child: TextField(
+                                                          controller: ctrl,
+                                                          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                                          decoration: InputDecoration(
+                                                            isDense: true,
+                                                            hintText: '0',
+                                                            suffixText: '/$maxM',
+                                                            suffixStyle: TextStyle(fontSize: 10, color: Colors.blueGrey.shade400),
+                                                            contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                                                            border: OutlineInputBorder(borderRadius: BorderRadius.circular(6)),
+                                                          ),
+                                                          onChanged: (_) => setSheetState(() {}),
+                                                        ),
+                                                      ),
+                                                      if (pGrade != null) ...[
+                                                        const SizedBox(width: 4),
+                                                        Container(
+                                                          padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 3),
+                                                          decoration: BoxDecoration(
+                                                            color: pPassed ? Colors.green.shade50 : Colors.red.shade50,
+                                                            borderRadius: BorderRadius.circular(4),
+                                                            border: Border.all(color: pPassed ? Colors.green.shade300 : Colors.red.shade300),
+                                                          ),
+                                                          child: Text(
+                                                            pGrade,
+                                                            style: TextStyle(
+                                                              fontSize: 10,
+                                                              fontWeight: FontWeight.bold,
+                                                              color: pPassed ? Colors.green.shade800 : Colors.red.shade800,
+                                                            ),
+                                                          ),
+                                                        ),
+                                                      ],
+                                                    ],
                                                   ),
                                                 ),
                                               );
@@ -1639,9 +2535,18 @@ class _BatchAssessmentScreenState extends State<BatchAssessmentScreen> {
                               final roll = int.tryParse(st['roll_number']?.toString() ?? '1') ?? 1;
                               for (final sess in sessions) {
                                 final code = sess['code'] ?? 'S1';
-                                final max = (sess['max_marks'] as num?)?.toDouble() ?? 25.0;
-                                final score = (max * 0.65) + ((roll * 3.5) % (max * 0.35));
-                                sessionMarksControllers[sId]?[code]?.text = score.clamp(0.0, max).toStringAsFixed(1);
+                                if (sess['has_internal_external'] == true) {
+                                  final iMax = (sess['int_max'] as num?)?.toDouble() ?? 20.0;
+                                  final eMax = (sess['ext_max'] as num?)?.toDouble() ?? 80.0;
+                                  final iScore = (iMax * 0.65) + ((roll * 1.5) % (iMax * 0.35));
+                                  final eScore = (eMax * 0.65) + ((roll * 3.5) % (eMax * 0.35));
+                                  sessionIntControllers[sId]?[code]?.text = iScore.clamp(0.0, iMax).toStringAsFixed(1);
+                                  sessionExtControllers[sId]?[code]?.text = eScore.clamp(0.0, eMax).toStringAsFixed(1);
+                                } else {
+                                  final max = (sess['max_marks'] as num?)?.toDouble() ?? 25.0;
+                                  final score = (max * 0.65) + ((roll * 3.5) % (max * 0.35));
+                                  sessionMarksControllers[sId]?[code]?.text = score.clamp(0.0, max).toStringAsFixed(1);
+                                }
                               }
                             }
                           });
@@ -1672,6 +2577,8 @@ class _BatchAssessmentScreenState extends State<BatchAssessmentScreen> {
                             gradeTiers: gradeTiers,
                             failBelowPct: failBelowPct,
                             sessionMarksControllers: sessionMarksControllers,
+                            sessionIntControllers: sessionIntControllers,
+                            sessionExtControllers: sessionExtControllers,
                             remarksControllers: remarksControllers,
                             rankMap: rankMap,
                             studentPassedMap: studentPassedMap,
@@ -1704,6 +2611,8 @@ class _BatchAssessmentScreenState extends State<BatchAssessmentScreen> {
                             gradeTiers: gradeTiers,
                             failBelowPct: failBelowPct,
                             sessionMarksControllers: sessionMarksControllers,
+                            sessionIntControllers: sessionIntControllers,
+                            sessionExtControllers: sessionExtControllers,
                             remarksControllers: remarksControllers,
                             rankMap: rankMap,
                             studentPassedMap: studentPassedMap,
@@ -1752,6 +2661,8 @@ class _BatchAssessmentScreenState extends State<BatchAssessmentScreen> {
     required List<Map<String, dynamic>> gradeTiers,
     required double failBelowPct,
     required Map<String, Map<String, TextEditingController>> sessionMarksControllers,
+    required Map<String, Map<String, TextEditingController>> sessionIntControllers,
+    required Map<String, Map<String, TextEditingController>> sessionExtControllers,
     required Map<String, TextEditingController> remarksControllers,
     required Map<String, int> rankMap,
     required Map<String, bool> studentPassedMap,
@@ -1773,23 +2684,53 @@ class _BatchAssessmentScreenState extends State<BatchAssessmentScreen> {
         // Prepare session_scores map
         final Map<String, dynamic> sessionScoresPayload = {};
         final controllers = sessionMarksControllers[sId];
+        final intCtrls = sessionIntControllers[sId];
+        final extCtrls = sessionExtControllers[sId];
         bool hasAnyMark = false;
 
         if (controllers != null) {
           for (final sess in sessions) {
             final code = sess['code'] ?? 'S1';
-            final txt = controllers[code]?.text.trim() ?? '';
-            final val = double.tryParse(txt);
             final max = (sess['max_marks'] as num?)?.toDouble() ?? 25.0;
-            final pass = (sess['passing_marks'] as num?)?.toDouble() ?? 10.0;
-            if (val != null) {
-              hasAnyMark = true;
-              sessionScoresPayload[code] = {
-                'name': sess['name'] ?? code,
-                'marks': val,
-                'max': max,
-                'is_passed': val >= pass,
-              };
+            if (sess['has_internal_external'] == true) {
+              final iVal = double.tryParse(intCtrls?[code]?.text.trim() ?? '');
+              final eVal = double.tryParse(extCtrls?[code]?.text.trim() ?? '');
+              if (iVal != null || eVal != null) {
+                hasAnyMark = true;
+                final double paperTotal = (iVal ?? 0.0) + (eVal ?? 0.0);
+                final paperEval = _evaluateSessionGrade(
+                  sess,
+                  paperTotal,
+                  gradeTiers,
+                  intMarks: iVal ?? 0.0,
+                  extMarks: eVal ?? 0.0,
+                );
+                sessionScoresPayload[code] = {
+                  'name': sess['name'] ?? code,
+                  'marks': paperTotal,
+                  'max': max,
+                  'int_marks': iVal ?? 0.0,
+                  'int_max': (sess['int_max'] as num?)?.toDouble() ?? 20.0,
+                  'ext_marks': eVal ?? 0.0,
+                  'ext_max': (sess['ext_max'] as num?)?.toDouble() ?? 80.0,
+                  'grade': paperEval['grade'],
+                  'is_passed': paperEval['is_passed'],
+                };
+              }
+            } else {
+              final txt = controllers[code]?.text.trim() ?? '';
+              final val = double.tryParse(txt);
+              if (val != null) {
+                hasAnyMark = true;
+                final paperEval = _evaluateSessionGrade(sess, val, gradeTiers);
+                sessionScoresPayload[code] = {
+                  'name': sess['name'] ?? code,
+                  'marks': val,
+                  'max': max,
+                  'grade': paperEval['grade'],
+                  'is_passed': paperEval['is_passed'],
+                };
+              }
             }
           }
         }
@@ -2042,43 +2983,40 @@ class _BatchAssessmentScreenState extends State<BatchAssessmentScreen> {
                       borderRadius: BorderRadius.circular(10),
                       border: Border.all(color: Colors.grey.shade200),
                     ),
-                    child: SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      child: Row(
-                        children: [
-                          _buildSummaryPill(
-                            icon: Icons.assignment_rounded,
-                            label: 'Total Tests',
-                            value: '$totalTests Tests',
-                            color: const Color(0xFF1E40AF),
-                            bgColor: const Color(0xFFEFF6FF),
-                          ),
-                          const SizedBox(width: 10),
-                          _buildSummaryPill(
-                            icon: Icons.verified_rounded,
-                            label: 'Finalised & Conducted',
-                            value: '$finalisedCount Tests',
-                            color: Colors.green.shade800,
-                            bgColor: Colors.green.shade50,
-                          ),
-                          const SizedBox(width: 10),
-                          _buildSummaryPill(
-                            icon: Icons.analytics_rounded,
-                            label: 'Batch Average',
-                            value: overallMarksCount > 0 ? '${overallAvg.toStringAsFixed(1)}%' : 'No scores yet',
-                            color: const Color(0xFF0F766E),
-                            bgColor: const Color(0xFFCCFBF1),
-                          ),
-                          const SizedBox(width: 10),
-                          _buildSummaryPill(
-                            icon: Icons.school_rounded,
-                            label: 'Overall Pass Rate',
-                            value: overallMarksCount > 0 ? '${overallPassRate.toStringAsFixed(0)}%' : 'No scores yet',
-                            color: const Color(0xFF7C3AED),
-                            bgColor: const Color(0xFFF3E8FF),
-                          ),
-                        ],
-                      ),
+                    child: Wrap(
+                      spacing: 10,
+                      runSpacing: 10,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        _buildSummaryPill(
+                          icon: Icons.assignment_rounded,
+                          label: 'Total Tests',
+                          value: '$totalTests Tests',
+                          color: const Color(0xFF1E40AF),
+                          bgColor: const Color(0xFFEFF6FF),
+                        ),
+                        _buildSummaryPill(
+                          icon: Icons.verified_rounded,
+                          label: 'Finalised & Conducted',
+                          value: '$finalisedCount Tests',
+                          color: Colors.green.shade800,
+                          bgColor: Colors.green.shade50,
+                        ),
+                        _buildSummaryPill(
+                          icon: Icons.analytics_rounded,
+                          label: 'Batch Average',
+                          value: overallMarksCount > 0 ? '${overallAvg.toStringAsFixed(1)}%' : 'No scores yet',
+                          color: const Color(0xFF0F766E),
+                          bgColor: const Color(0xFFCCFBF1),
+                        ),
+                        _buildSummaryPill(
+                          icon: Icons.school_rounded,
+                          label: 'Overall Pass Rate',
+                          value: overallMarksCount > 0 ? '${overallPassRate.toStringAsFixed(0)}%' : 'No scores yet',
+                          color: const Color(0xFF7C3AED),
+                          bgColor: const Color(0xFFF3E8FF),
+                        ),
+                      ],
                     ),
                   ),
                   const SizedBox(height: 16),
@@ -2197,13 +3135,19 @@ class _BatchAssessmentScreenState extends State<BatchAssessmentScreen> {
         children: [
           Icon(icon, size: 16, color: color),
           const SizedBox(width: 8),
-          Text(
-            '$label: ',
-            style: TextStyle(fontSize: 12, color: Colors.blueGrey.shade700),
-          ),
-          Text(
-            value,
-            style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: color),
+          Text.rich(
+            TextSpan(
+              children: [
+                TextSpan(
+                  text: '$label: ',
+                  style: TextStyle(fontSize: 12, color: Colors.blueGrey.shade700),
+                ),
+                TextSpan(
+                  text: value,
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: color),
+                ),
+              ],
+            ),
           ),
         ],
       ),
@@ -2636,6 +3580,12 @@ class _SessionSlotDraft {
   final TextEditingController descCtrl;
   final TextEditingController maxMarksCtrl;
   final TextEditingController passMarksCtrl;
+  final TextEditingController intMaxCtrl;
+  final TextEditingController intPassCtrl;
+  final TextEditingController extMaxCtrl;
+  final TextEditingController extPassCtrl;
+  bool useCustomScale;
+  List<Map<String, dynamic>> customGradeTiers;
 
   _SessionSlotDraft({
     required this.slot,
@@ -2645,5 +3595,11 @@ class _SessionSlotDraft {
     required this.descCtrl,
     required this.maxMarksCtrl,
     required this.passMarksCtrl,
-  });
+    required this.intMaxCtrl,
+    required this.intPassCtrl,
+    required this.extMaxCtrl,
+    required this.extPassCtrl,
+    this.useCustomScale = false,
+    List<Map<String, dynamic>>? customGradeTiers,
+  }) : customGradeTiers = customGradeTiers ?? [];
 }

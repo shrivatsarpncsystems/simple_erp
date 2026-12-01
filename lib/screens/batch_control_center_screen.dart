@@ -4165,8 +4165,6 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
             _buildNavPill(4, 'Payments', Icons.payments_rounded),
             const SizedBox(width: 10),
             _buildNavPill(5, 'Download & Reports', Icons.file_download_rounded),
-            const SizedBox(width: 10),
-            _buildNavPill(6, 'Assessments & Tests', Icons.assessment_rounded),
           ],
         ),
       ),
@@ -4246,16 +4244,6 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
           key: const PageStorageKey('tab_download'),
           padding: const EdgeInsets.all(20.0),
           child: _buildDownloadAttendanceCard(),
-        );
-      case 6:
-        return BatchAssessmentScreen(
-          key: const PageStorageKey('tab_assessments'),
-          organization: widget.organization,
-          batch: widget.batch,
-          initialStudents: _students,
-          dailySessionTemplates: _getEffectiveDailySessionTemplates(),
-          onAssessmentsChanged: _fetchBatchData,
-          isEmbedded: true,
         );
       default:
         return const SizedBox.shrink();
