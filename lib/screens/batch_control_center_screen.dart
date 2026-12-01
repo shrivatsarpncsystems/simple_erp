@@ -847,6 +847,7 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
   Map<String, DateTime>? _studentJoiningDateCache;
   Map<String, Map<String, dynamic>>? _studentLatestFeePlanCache;
   Map<String, List<Map<String, dynamic>>>? _feeRecordsByStudentCache;
+  final ScrollController _dayRegisterHScrollCtrl = ScrollController();
 
   Map<String, List<Map<String, dynamic>>> get _feeRecordsByStudentMap {
     if (_feeRecordsByStudentCache != null) return _feeRecordsByStudentCache!;

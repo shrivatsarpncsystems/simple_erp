@@ -2648,213 +2648,275 @@ extension _BatchAttendanceTabPart on _BatchControlCenterScreenState {
         ),
         const SizedBox(height: 12),
 
-        // Matrix Spreadsheet Table
+        // Matrix Spreadsheet Table (Sticky Session Header + Scrollable Student Rows)
         Card(
           color: Colors.white,
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12), side: BorderSide(color: Colors.grey.shade200)),
           child: Padding(
             padding: const EdgeInsets.all(12.0),
-            child: SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(minWidth: 800),
-                child: DataTable(
-                  columnSpacing: 16,
-                  horizontalMargin: 12,
-                  headingRowColor: WidgetStateProperty.all(const Color(0xFFF8FAFC)),
-                  columns: [
-                    const DataColumn(
-                      label: Text(
-                        'Student',
-                        style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Color(0xFF1E293B)),
-                      ),
-                    ),
-                    ...daySessions.map((sess) {
-                      final slotIdx = (sess['slot_index'] as num?)?.toInt() ?? 1;
-                      final subj = _extractSubjectName(sess);
-                      final dur = sess['duration_minutes'] ?? 60;
-                      final facultyForSlot = _teachers.where((t) {
-                        final raw = t['assigned_slots'];
-                        if (raw is List && raw.isNotEmpty) {
-                          final slots = raw.map((e) => (e as num).toInt()).toList();
-                          return slots.contains(slotIdx);
-                        }
-                        return true;
-                      }).toList();
-                      final facultyNames = facultyForSlot.map((t) => t['full_name'] ?? 'Faculty').join(', ');
+            child: LayoutBuilder(
+              builder: (context, cardConstraints) {
+                const double studentColW = 170.0;
+                const double sessColW = 104.0;
+                const double scoreColW = 94.0;
+                const double rowHPad = 24.0;
+                final double minNeededW = studentColW + (daySessions.length * sessColW) + scoreColW + rowHPad;
+                final double totalTableW = minNeededW > cardConstraints.maxWidth
+                    ? minNeededW
+                    : cardConstraints.maxWidth;
+                final double effectiveSessColW = minNeededW < cardConstraints.maxWidth && daySessions.isNotEmpty
+                    ? (cardConstraints.maxWidth - studentColW - scoreColW - rowHPad) / daySessions.length
+                    : sessColW;
+                final double maxBodyHeight = (MediaQuery.of(context).size.height * 0.56).clamp(320.0, 620.0);
 
-                      return DataColumn(
-                        label: Tooltip(
-                          message: facultyNames.isNotEmpty ? '$subj ($dur min)\nFaculty: $facultyNames' : '$subj ($dur min)',
-                          child: Column(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            crossAxisAlignment: CrossAxisAlignment.center,
-                            children: [
-                              Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-                                decoration: BoxDecoration(color: const Color(0xFF1E40AF), borderRadius: BorderRadius.circular(3)),
-                                child: Text('S$slotIdx', style: const TextStyle(fontSize: 9, fontWeight: FontWeight.bold, color: Colors.white)),
-                              ),
-                              const SizedBox(height: 2),
-                              Text(subj, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 11, color: Color(0xFF1E293B))),
-                              Text(
-                                facultyForSlot.isNotEmpty ? '${facultyForSlot.first['full_name']?.toString().split(' ').first}' : '${dur}m',
-                                style: TextStyle(
-                                  fontSize: 9,
-                                  fontWeight: facultyForSlot.isNotEmpty ? FontWeight.bold : FontWeight.normal,
-                                  color: facultyForSlot.isNotEmpty ? const Color(0xFF15803D) : Colors.grey.shade600,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      );
-                    }),
-                    const DataColumn(
-                      label: Text(
-                        'Day Score',
-                        style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Color(0xFF1E293B)),
-                      ),
-                    ),
-                  ],
-                  rows: filteredStudents.map((student) {
-                    final sId = student['id'].toString();
-                    int studentAttendedToday = 0;
-
-                    final cells = <DataCell>[
-                      // Student Column
-                      DataCell(
-                        Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            CircleAvatar(
-                              radius: 13,
-                              backgroundColor: const Color(0xFFEFF6FF),
-                              child: Text(
-                                (student['full_name'] ?? 'S')[0].toUpperCase(),
-                                style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFF1E40AF)),
-                              ),
+                return ScrollbarTheme(
+                  data: ScrollbarThemeData(
+                    thumbColor: WidgetStateProperty.all(const Color(0xFF64748B)),
+                    trackColor: WidgetStateProperty.all(const Color(0xFFE2E8F0)),
+                    trackVisibility: WidgetStateProperty.all(true),
+                    thickness: WidgetStateProperty.all(8.0),
+                    radius: const Radius.circular(6),
+                  ),
+                  child: Scrollbar(
+                    controller: _dayRegisterHScrollCtrl,
+                    thumbVisibility: true,
+                    child: SingleChildScrollView(
+                    controller: _dayRegisterHScrollCtrl,
+                    scrollDirection: Axis.horizontal,
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: SizedBox(
+                      width: totalTableW,
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          // 1. Sticky Header Row (Stays visible when scrolling students)
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFF8FAFC),
+                              borderRadius: const BorderRadius.vertical(top: Radius.circular(8)),
+                              border: Border(bottom: BorderSide(color: Colors.grey.shade200)),
                             ),
-                            const SizedBox(width: 8),
-                            Column(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              crossAxisAlignment: CrossAxisAlignment.start,
+                            child: Row(
                               children: [
-                                Text(
-                                  student['full_name'] ?? 'Unnamed Student',
-                                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
-                                ),
-                                if (student['roll_number'] != null)
-                                  Text(
-                                    'Roll #${student['roll_number']}',
-                                    style: TextStyle(fontSize: 10, color: Colors.grey.shade600),
-                                  ),
-                              ],
-                            ),
-                          ],
-                        ),
-                      ),
-                    ];
-
-                    // Session Columns
-                    for (final sess in daySessions) {
-                      final sessId = sess['id'].toString();
-                      final matches = _allBatchAttendance.where((r) => r['student_id']?.toString() == sId && r['session_id']?.toString() == sessId);
-                      final String st = matches.isNotEmpty ? (matches.first['status']?.toString() ?? 'absent').toLowerCase() : 'absent';
-                      final bool isPresent = st == 'present' || st == 'late';
-                      if (isPresent) studentAttendedToday++;
-
-                      final isPending = _pendingDayAttendanceChanges.containsKey('$sId:$sessId');
-
-                      cells.add(
-                        DataCell(
-                          Center(
-                            child: InkWell(
-                              onTap: () => _toggleDayAttendance(
-                                studentId: sId,
-                                session: sess,
-                                newStatus: isPresent ? 'absent' : 'present',
-                              ),
-                              borderRadius: BorderRadius.circular(6),
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                                decoration: BoxDecoration(
-                                  color: isPresent ? Colors.green.shade50 : Colors.red.shade50,
-                                  borderRadius: BorderRadius.circular(6),
-                                  border: Border.all(
-                                    color: isPending
-                                        ? (isPresent ? Colors.green.shade700 : Colors.red.shade700)
-                                        : (isPresent ? Colors.green.shade300 : Colors.red.shade300),
-                                    width: isPending ? 1.8 : 1.0,
+                                const SizedBox(
+                                  width: studentColW,
+                                  child: Text(
+                                    'Student',
+                                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Color(0xFF1E293B)),
                                   ),
                                 ),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Icon(
-                                      isPresent ? Icons.check_circle_rounded : Icons.cancel_rounded,
-                                      size: 13,
-                                      color: isPresent ? Colors.green.shade800 : Colors.red.shade800,
-                                    ),
-                                    const SizedBox(width: 4),
-                                    Text(
-                                      isPresent ? 'Present' : 'Absent',
-                                      style: TextStyle(
-                                        fontSize: 11,
-                                        fontWeight: FontWeight.bold,
-                                        color: isPresent ? Colors.green.shade900 : Colors.red.shade900,
+                                ...daySessions.map((sess) {
+                                  final slotIdx = (sess['slot_index'] as num?)?.toInt() ?? 1;
+                                  final subj = _extractSubjectName(sess);
+                                  final dur = sess['duration_minutes'] ?? 60;
+                                  return SizedBox(
+                                    width: effectiveSessColW,
+                                    child: Tooltip(
+                                      message: '$subj ($dur min)',
+                                      child: Column(
+                                        mainAxisAlignment: MainAxisAlignment.center,
+                                        crossAxisAlignment: CrossAxisAlignment.center,
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Container(
+                                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                            decoration: BoxDecoration(
+                                              color: const Color(0xFF1E40AF),
+                                              borderRadius: BorderRadius.circular(4),
+                                            ),
+                                            child: Text(
+                                              'S$slotIdx',
+                                              style: const TextStyle(fontSize: 9, fontWeight: FontWeight.bold, color: Colors.white),
+                                            ),
+                                          ),
+                                          const SizedBox(height: 3),
+                                          Text(
+                                            subj,
+                                            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 11, color: Color(0xFF1E293B)),
+                                            overflow: TextOverflow.ellipsis,
+                                          ),
+                                        ],
                                       ),
                                     ),
-                                    if (isPending) ...[
-                                      const SizedBox(width: 4),
-                                      Container(
-                                        width: 5,
-                                        height: 5,
-                                        decoration: BoxDecoration(
-                                          color: isPresent ? Colors.green.shade800 : Colors.red.shade800,
-                                          shape: BoxShape.circle,
+                                  );
+                                }),
+                                const SizedBox(
+                                  width: scoreColW,
+                                  child: Center(
+                                    child: Text(
+                                      'Day Score',
+                                      style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Color(0xFF1E293B)),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+
+                          // 2. Scrollable Student Rows Body
+                          ConstrainedBox(
+                            constraints: BoxConstraints(maxHeight: maxBodyHeight),
+                            child: ListView.separated(
+                              shrinkWrap: true,
+                              itemCount: filteredStudents.length,
+                              separatorBuilder: (_, _) => Divider(height: 1, color: Colors.grey.shade200),
+                              itemBuilder: (ctx, idx) {
+                                final student = filteredStudents[idx];
+                                final sId = student['id'].toString();
+                                int studentAttendedToday = 0;
+
+                                final sessionCells = <Widget>[];
+                                for (final sess in daySessions) {
+                                  final sessId = sess['id'].toString();
+                                  final matches = _allBatchAttendance.where((r) => r['student_id']?.toString() == sId && r['session_id']?.toString() == sessId);
+                                  final String st = matches.isNotEmpty ? (matches.first['status']?.toString() ?? 'absent').toLowerCase() : 'absent';
+                                  final bool isPresent = st == 'present' || st == 'late';
+                                  if (isPresent) studentAttendedToday++;
+
+                                  final isPending = _pendingDayAttendanceChanges.containsKey('$sId:$sessId');
+
+                                  sessionCells.add(
+                                    SizedBox(
+                                      width: effectiveSessColW,
+                                      child: Center(
+                                        child: InkWell(
+                                          onTap: () => _toggleDayAttendance(
+                                            studentId: sId,
+                                            session: sess,
+                                            newStatus: isPresent ? 'absent' : 'present',
+                                          ),
+                                          borderRadius: BorderRadius.circular(6),
+                                          child: Container(
+                                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                                            decoration: BoxDecoration(
+                                              color: isPresent ? Colors.green.shade50 : Colors.red.shade50,
+                                              borderRadius: BorderRadius.circular(6),
+                                              border: Border.all(
+                                                color: isPending
+                                                    ? (isPresent ? Colors.green.shade700 : Colors.red.shade700)
+                                                    : (isPresent ? Colors.green.shade300 : Colors.red.shade300),
+                                                width: isPending ? 1.8 : 1.0,
+                                              ),
+                                            ),
+                                            child: Row(
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                Icon(
+                                                  isPresent ? Icons.check_circle_rounded : Icons.cancel_rounded,
+                                                  size: 13,
+                                                  color: isPresent ? Colors.green.shade800 : Colors.red.shade800,
+                                                ),
+                                                const SizedBox(width: 4),
+                                                Text(
+                                                  isPresent ? 'Present' : 'Absent',
+                                                  style: TextStyle(
+                                                    fontSize: 11,
+                                                    fontWeight: FontWeight.bold,
+                                                    color: isPresent ? Colors.green.shade900 : Colors.red.shade900,
+                                                  ),
+                                                ),
+                                                if (isPending) ...[
+                                                  const SizedBox(width: 4),
+                                                  Container(
+                                                    width: 5,
+                                                    height: 5,
+                                                    decoration: BoxDecoration(
+                                                      color: isPresent ? Colors.green.shade800 : Colors.red.shade800,
+                                                      shape: BoxShape.circle,
+                                                    ),
+                                                  ),
+                                                ],
+                                              ],
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  );
+                                }
+
+                                final double pct = daySessions.isNotEmpty ? (studentAttendedToday / daySessions.length) * 100.0 : 100.0;
+                                final Color scoreColor = pct == 100.0
+                                    ? Colors.green.shade800
+                                    : (pct >= _attendanceHealthThreshold ? Colors.amber.shade900 : Colors.red.shade900);
+                                final Color scoreBg = pct == 100.0
+                                    ? Colors.green.shade50
+                                    : (pct >= _attendanceHealthThreshold ? Colors.amber.shade50 : Colors.red.shade50);
+
+                                return Container(
+                                  color: idx.isEven ? Colors.white : const Color(0xFFFAFAFC),
+                                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                                  child: Row(
+                                    children: [
+                                      // Student Column
+                                      SizedBox(
+                                        width: studentColW,
+                                        child: Row(
+                                          children: [
+                                            CircleAvatar(
+                                              radius: 13,
+                                              backgroundColor: const Color(0xFFEFF6FF),
+                                              child: Text(
+                                                (student['full_name'] ?? 'S')[0].toUpperCase(),
+                                                style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFF1E40AF)),
+                                              ),
+                                            ),
+                                            const SizedBox(width: 8),
+                                            Expanded(
+                                              child: Column(
+                                                mainAxisAlignment: MainAxisAlignment.center,
+                                                crossAxisAlignment: CrossAxisAlignment.start,
+                                                children: [
+                                                  Text(
+                                                    student['full_name'] ?? 'Unnamed Student',
+                                                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
+                                                    overflow: TextOverflow.ellipsis,
+                                                  ),
+                                                  if (student['roll_number'] != null)
+                                                    Text(
+                                                      'Roll #${student['roll_number']}',
+                                                      style: TextStyle(fontSize: 10, color: Colors.grey.shade600),
+                                                    ),
+                                                ],
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                      // Session Cells
+                                      ...sessionCells,
+                                      // Day Score Column
+                                      SizedBox(
+                                        width: scoreColW,
+                                        child: Center(
+                                          child: Container(
+                                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                            decoration: BoxDecoration(
+                                              color: scoreBg,
+                                              borderRadius: BorderRadius.circular(6),
+                                              border: Border.all(color: scoreColor.withValues(alpha: 0.3)),
+                                            ),
+                                            child: Text(
+                                              '$studentAttendedToday/${daySessions.length} (${pct.toStringAsFixed(0)}%)',
+                                              style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: scoreColor),
+                                            ),
+                                          ),
                                         ),
                                       ),
                                     ],
-                                  ],
-                                ),
-                              ),
+                                  ),
+                                );
+                              },
                             ),
                           ),
-                        ),
-                      );
-                    }
-
-                    // Day Score Column
-                    final double pct = daySessions.isNotEmpty ? (studentAttendedToday / daySessions.length) * 100.0 : 100.0;
-                    final Color scoreColor = pct == 100.0
-                        ? Colors.green.shade800
-                        : (pct >= _attendanceHealthThreshold ? Colors.amber.shade900 : Colors.red.shade900);
-                    final Color scoreBg = pct == 100.0
-                        ? Colors.green.shade50
-                        : (pct >= _attendanceHealthThreshold ? Colors.amber.shade50 : Colors.red.shade50);
-
-                    cells.add(
-                      DataCell(
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                          decoration: BoxDecoration(
-                            color: scoreBg,
-                            borderRadius: BorderRadius.circular(6),
-                            border: Border.all(color: scoreColor.withValues(alpha: 0.3)),
-                          ),
-                          child: Text(
-                            '$studentAttendedToday/${daySessions.length} (${pct.toStringAsFixed(0)}%)',
-                            style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: scoreColor),
-                          ),
-                        ),
+                        ],
                       ),
-                    );
-
-                    return DataRow(cells: cells);
-                  }).toList(),
+                    ),
+                  ),
                 ),
-              ),
+                );
+              },
             ),
           ),
         ),
@@ -3419,7 +3481,12 @@ extension _BatchAttendanceTabPart on _BatchControlCenterScreenState {
   }
 
   Future<void> _saveDayAttendanceChanges(String dateStr, List<Map<String, dynamic>> daySessions) async {
-    if (_pendingDayAttendanceChanges.isEmpty) {
+    final unlockedSessionIds = daySessions
+        .where((s) => s['is_attendance_locked'] != true)
+        .map((s) => s['id'])
+        .toList();
+
+    if (_pendingDayAttendanceChanges.isEmpty && unlockedSessionIds.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('All day attendance is up to date! ✅')),
       );
@@ -3441,18 +3508,36 @@ extension _BatchAttendanceTabPart on _BatchControlCenterScreenState {
     }).toList();
 
     try {
-      await supabase.from('attendance_records').upsert(recordsToUpsert, onConflict: 'student_id, session_id');
+      if (recordsToUpsert.isNotEmpty) {
+        await supabase.from('attendance_records').upsert(recordsToUpsert, onConflict: 'student_id, session_id');
+      }
       final updatedCount = _pendingDayAttendanceChanges.length;
+
+      // Lock all sessions for this day in Supabase & local state so the sidebar lock icon appears
+      if (unlockedSessionIds.isNotEmpty) {
+        await supabase
+            .from('class_sessions')
+            .update({'is_attendance_locked': true})
+            .inFilter('id', unlockedSessionIds);
+      }
 
       // Refresh batch attendance records from server for accurate real-time stats
       final allAttendanceData = await supabase
           .from('attendance_records')
-          .select('id, session_id, student_id, status, session_date')
+          .select('id, session_id, student_id, status, session_date, verification_mode')
           .eq('batch_id', widget.batch['id']);
 
       if (mounted) {
         _invalidateOptimizationCaches();
         setState(() {
+          for (final s in _sessions) {
+            if (unlockedSessionIds.contains(s['id'])) {
+              s['is_attendance_locked'] = true;
+            }
+          }
+          if (_selectedSession != null && unlockedSessionIds.contains(_selectedSession!['id'])) {
+            _selectedSession!['is_attendance_locked'] = true;
+          }
           _allBatchAttendance = (allAttendanceData as List).map((e) => Map<String, dynamic>.from(e as Map)).toList();
           _pendingDayAttendanceChanges.clear();
           _isDayAttendanceUpdating = false;
@@ -3462,7 +3547,9 @@ extension _BatchAttendanceTabPart on _BatchControlCenterScreenState {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Updated $updatedCount attendance change(s) successfully! ✅'),
+            content: Text(updatedCount > 0
+                ? 'Updated $updatedCount attendance change(s) & locked sessions! 🔒'
+                : 'Day sessions locked & saved! 🔒'),
             backgroundColor: const Color(0xFF15803D),
             duration: const Duration(seconds: 2),
           ),

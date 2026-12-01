@@ -1,3 +1,4 @@
+import 'dart:math';
 import 'package:flutter/material.dart';
 import '../main.dart'; // Access global 'supabase' client
 
@@ -1719,7 +1720,7 @@ class _BatchAssessmentScreenState extends State<BatchAssessmentScreen> {
                     'subject': subjectSummary,
                     'description': descController.text.trim().isNotEmpty ? descController.text.trim() : null,
                     'assessment_date': selectedDate.toIso8601String().split('T')[0],
-                    'scoring_type': 'marks',
+                    'scoring_type': 'numerical_marks',
                     'max_marks': liveTotalMax > 0 ? liveTotalMax : 100.0,
                     'passing_marks': liveTotalPass > 0 ? liveTotalPass : 40.0,
                     'sessions_config': sessionsConfigPayload,
@@ -1950,6 +1951,8 @@ class _BatchAssessmentScreenState extends State<BatchAssessmentScreen> {
       );
     }
 
+    final ScrollController sheetHScrollCtrl = ScrollController();
+
     showDialog(
       context: context,
       barrierDismissible: false,
@@ -2168,15 +2171,29 @@ class _BatchAssessmentScreenState extends State<BatchAssessmentScreen> {
                       ),
                       child: ClipRRect(
                         borderRadius: BorderRadius.circular(10),
-                        child: SingleChildScrollView(
-                          scrollDirection: Axis.horizontal,
-                          child: SizedBox(
-                            width: 500.0 +
-                                sessions.fold<double>(
-                                  0.0,
-                                  (acc, s) => acc + (s['has_internal_external'] == true ? 215.0 : 145.0),
-                                ) +
-                                480.0,
+                        child: ScrollbarTheme(
+                          data: ScrollbarThemeData(
+                            thumbColor: WidgetStateProperty.all(const Color(0xFF64748B)),
+                            trackColor: WidgetStateProperty.all(const Color(0xFFE2E8F0)),
+                            trackVisibility: WidgetStateProperty.all(true),
+                            thickness: WidgetStateProperty.all(8.0),
+                            radius: const Radius.circular(6),
+                          ),
+                          child: Scrollbar(
+                            controller: sheetHScrollCtrl,
+                            thumbVisibility: true,
+                            child: SingleChildScrollView(
+                            controller: sheetHScrollCtrl,
+                            scrollDirection: Axis.horizontal,
+                            padding: const EdgeInsets.only(bottom: 10),
+                            child: SizedBox(
+                              width: 240.0 +
+                                  sessions.fold<double>(
+                                    0.0,
+                                    (acc, s) => acc + (s['has_internal_external'] == true ? 215.0 : 145.0),
+                                  ) +
+                                  555.0 +
+                                  32.0,
                             child: Column(
                               children: [
                                 // Table Header Row
@@ -2519,6 +2536,8 @@ class _BatchAssessmentScreenState extends State<BatchAssessmentScreen> {
                       ),
                     ),
                   ),
+                ),
+              ),
                   const SizedBox(height: 16),
 
                   // 4. Action Buttons Footer
@@ -2529,23 +2548,30 @@ class _BatchAssessmentScreenState extends State<BatchAssessmentScreen> {
                         icon: const Icon(Icons.flash_on_rounded, size: 14),
                         label: const Text('Auto-fill Demo Marks', style: TextStyle(fontSize: 11)),
                         onPressed: () {
+                          final rng = Random();
                           setSheetState(() {
-                            for (var st in _students) {
+                            for (var idx = 0; idx < _students.length; idx++) {
+                              final st = _students[idx];
                               final sId = st['id']?.toString() ?? '';
-                              final roll = int.tryParse(st['roll_number']?.toString() ?? '1') ?? 1;
+                              // Give each student a realistic baseline band (topper, average, struggling)
+                              final double baseFactor = (idx % 7 == 0)
+                                  ? 0.86
+                                  : ((idx % 6 == 5) ? 0.30 : (0.50 + rng.nextDouble() * 0.35));
                               for (final sess in sessions) {
                                 final code = sess['code'] ?? 'S1';
+                                final double jitter = (rng.nextDouble() - 0.5) * 0.22;
+                                final double ratio = (baseFactor + jitter).clamp(0.10, 0.99);
                                 if (sess['has_internal_external'] == true) {
                                   final iMax = (sess['int_max'] as num?)?.toDouble() ?? 20.0;
                                   final eMax = (sess['ext_max'] as num?)?.toDouble() ?? 80.0;
-                                  final iScore = (iMax * 0.65) + ((roll * 1.5) % (iMax * 0.35));
-                                  final eScore = (eMax * 0.65) + ((roll * 3.5) % (eMax * 0.35));
-                                  sessionIntControllers[sId]?[code]?.text = iScore.clamp(0.0, iMax).toStringAsFixed(1);
-                                  sessionExtControllers[sId]?[code]?.text = eScore.clamp(0.0, eMax).toStringAsFixed(1);
+                                  final iScore = (iMax * (ratio + (rng.nextDouble() - 0.5) * 0.1).clamp(0.1, 1.0)).roundToDouble();
+                                  final eScore = (eMax * ratio).roundToDouble();
+                                  sessionIntControllers[sId]?[code]?.text = iScore.clamp(0.0, iMax).toStringAsFixed(0);
+                                  sessionExtControllers[sId]?[code]?.text = eScore.clamp(0.0, eMax).toStringAsFixed(0);
                                 } else {
                                   final max = (sess['max_marks'] as num?)?.toDouble() ?? 25.0;
-                                  final score = (max * 0.65) + ((roll * 3.5) % (max * 0.35));
-                                  sessionMarksControllers[sId]?[code]?.text = score.clamp(0.0, max).toStringAsFixed(1);
+                                  final score = (max * ratio).roundToDouble();
+                                  sessionMarksControllers[sId]?[code]?.text = score.clamp(0.0, max).toStringAsFixed(0);
                                 }
                               }
                             }
