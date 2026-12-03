@@ -1,8 +1,40 @@
-// ignore_for_file: invalid_use_of_protected_member
+import 'package:flutter/material.dart';
+import '../../main.dart';
 
-part of '../batch_control_center_screen.dart';
+class BatchConfigRegistrationTab extends StatefulWidget {
+  final Map<String, dynamic> batch;
+  final Map<String, dynamic> registrationConfig;
+  final List<Map<String, dynamic>> levels;
+  final List<Map<String, dynamic>> students;
+  final VoidCallback onToggleRollNumberAsPrimaryKey;
+  final ValueChanged<Map<String, dynamic>> onConfigSaved;
 
-extension _BatchConfigRegistrationTabPart on _BatchControlCenterScreenState {
+  const BatchConfigRegistrationTab({
+    super.key,
+    required this.batch,
+    required this.registrationConfig,
+    required this.levels,
+    required this.students,
+    required this.onToggleRollNumberAsPrimaryKey,
+    required this.onConfigSaved,
+  });
+
+  @override
+  State<BatchConfigRegistrationTab> createState() => _BatchConfigRegistrationTabState();
+}
+
+class _BatchConfigRegistrationTabState extends State<BatchConfigRegistrationTab> {
+  Map<String, dynamic> get _registrationConfig => widget.registrationConfig;
+  List<Map<String, dynamic>> get _levels => widget.levels;
+  List<Map<String, dynamic>> get _students => widget.students;
+  void _onToggleRollNumberAsPrimaryKey() => widget.onToggleRollNumberAsPrimaryKey();
+  void updateState(VoidCallback fn) {
+    if (mounted) setState(fn);
+  }
+
+  @override
+  Widget build(BuildContext context) => _buildConfigureRegistrationCard();
+
   // ==========================================
   // CARD 3: CONFIGURE REGISTRATION (CONFIG REGISTER)
   // ==========================================
@@ -174,9 +206,7 @@ extension _BatchConfigRegistrationTabPart on _BatchControlCenterScreenState {
                   'registration_config': _registrationConfig,
                 }).eq('id', widget.batch['id']);
 
-                updateState(() {
-                  widget.batch['registration_config'] = _registrationConfig;
-                });
+                widget.onConfigSaved(_registrationConfig);
 
                 if (mounted) {
                   ScaffoldMessenger.of(context).showSnackBar(

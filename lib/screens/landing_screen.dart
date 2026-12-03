@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
+import '../constants/verification_words.dart';
 import '../main.dart'; // To access the global 'supabase' client
 import 'organization_setup_screen.dart';
 import 'owner_dashboard_screen.dart';
@@ -349,6 +350,143 @@ class _LandingScreenState extends State<LandingScreen> {
     );
   }
 
+  Future<void> _deleteOrganization(Map<String, dynamic> org) async {
+    final challengeWord = getRandomVerificationWord();
+    final wordController = TextEditingController();
+    bool isMatch = false;
+
+    final confirm = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          title: Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: Colors.red.shade50,
+                  shape: BoxShape.circle,
+                ),
+                child: Icon(Icons.warning_amber_rounded, color: Colors.red.shade700, size: 24),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  'Delete "${org['name']}"?',
+                  style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                ),
+              ),
+            ],
+          ),
+          content: SingleChildScrollView(
+            child: SizedBox(
+              width: 440,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'This action is irreversible. All batches, class sessions, students, assessments, and fee records for this organization will be permanently removed.',
+                    style: TextStyle(color: Colors.grey.shade700, fontSize: 13, height: 1.4),
+                  ),
+                  const SizedBox(height: 18),
+                  const Text(
+                    'To confirm permanent deletion, please enter this security word:',
+                    style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+                  ),
+                  const SizedBox(height: 8),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 16),
+                    decoration: BoxDecoration(
+                      color: Colors.red.shade50,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: Colors.red.shade200),
+                    ),
+                    child: Center(
+                      child: SelectableText(
+                        challengeWord,
+                        style: TextStyle(
+                          fontFamily: 'monospace',
+                          fontSize: 22,
+                          fontWeight: FontWeight.bold,
+                          letterSpacing: 2.0,
+                          color: Colors.red.shade900,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  TextField(
+                    controller: wordController,
+                    autofocus: true,
+                    decoration: InputDecoration(
+                      labelText: 'Type "$challengeWord" to confirm',
+                      hintText: 'Enter "$challengeWord"',
+                      border: const OutlineInputBorder(),
+                      prefixIcon: const Icon(Icons.lock_outline_rounded),
+                    ),
+                    onChanged: (val) {
+                      final match = val.trim().toLowerCase() == challengeWord.toLowerCase();
+                      if (match != isMatch) {
+                        setDialogState(() => isMatch = match);
+                      }
+                    },
+                  ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: isMatch ? Colors.red.shade700 : Colors.grey.shade300,
+                foregroundColor: Colors.white,
+                elevation: isMatch ? 2 : 0,
+              ),
+              onPressed: isMatch ? () => Navigator.pop(ctx, true) : null,
+              child: const Text('Delete Permanently'),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    if (confirm == true) {
+      try {
+        final deleted = await supabase
+            .from('organizations')
+            .delete()
+            .eq('id', org['id'])
+            .select('id');
+        if (deleted.isEmpty) {
+          throw Exception('Organization could not be deleted (permission denied or already removed).');
+        }
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('Organization "${org['name']}" deleted permanently.'),
+              backgroundColor: Colors.red.shade700,
+            ),
+          );
+          _fetchOrganizations();
+        }
+      } catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Delete failed: $e'), backgroundColor: Colors.red),
+          );
+        }
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -584,6 +722,11 @@ class _LandingScreenState extends State<LandingScreen> {
                                   icon: const Icon(Icons.edit_outlined, size: 20, color: Color(0xFF1E40AF)),
                                   tooltip: 'Edit Organization Name & URL',
                                   onPressed: () => _showEditOrganizationDialog(org),
+                                ),
+                                IconButton(
+                                  icon: Icon(Icons.delete_outline_rounded, size: 20, color: Colors.grey.shade400),
+                                  tooltip: 'Delete Organization',
+                                  onPressed: () => _deleteOrganization(org),
                                 ),
                                 const SizedBox(width: 4),
                                 const Icon(Icons.arrow_forward_ios_rounded, size: 16, color: Colors.grey),

@@ -3,24 +3,18 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
-import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:qr_flutter/qr_flutter.dart';
-import 'package:excel/excel.dart' as xl;
-import 'package:pdf/pdf.dart' as p;
-import 'package:pdf/widgets.dart' as pw;
-import 'package:printing/printing.dart';
 import '../main.dart'; // Access global 'supabase' client
-import '../utils/file_download_helper.dart';
 import 'batch_assessment_screen.dart';
+import 'batch_control_center/batch_config_registration_tab.dart';
+import 'batch_control_center/batch_download_attendance_tab.dart';
 
 part 'batch_control_center/batch_attendance_tab.dart';
 part 'batch_control_center/batch_roster_tab.dart';
 part 'batch_control_center/batch_config_attendance_tab.dart';
-part 'batch_control_center/batch_config_registration_tab.dart';
 part 'batch_control_center/batch_payments_tab.dart';
-part 'batch_control_center/batch_download_attendance_tab.dart';
 
 const List<String> kMonths = [
   'January', 'February', 'March', 'April', 'May', 'June',
@@ -937,117 +931,6 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
   set _studentSearchQuery(String val) => _studentSearchQueryInternal = val;
   final TextEditingController _studentSearchController = TextEditingController();
 
-  // Download Attendance & Date-wise Export State (backed by safe getters for hot reload resilience)
-  bool? _downloadIncludeAttendanceInternal;
-  bool get _downloadIncludeAttendance => _downloadIncludeAttendanceInternal ??= true;
-  set _downloadIncludeAttendance(bool val) => _downloadIncludeAttendanceInternal = val;
-
-  bool? _downloadIncludeFeesInternal;
-  bool get _downloadIncludeFees => _downloadIncludeFeesInternal ??= false;
-  set _downloadIncludeFees(bool val) => _downloadIncludeFeesInternal = val;
-
-  bool? _downloadIncludeAssessmentsInternal;
-  bool get _downloadIncludeAssessments => _downloadIncludeAssessmentsInternal ??= false;
-  set _downloadIncludeAssessments(bool val) => _downloadIncludeAssessmentsInternal = val;
-
-  Set<String>? _downloadSelectedAssessmentIdsInternal;
-  Set<String> get _downloadSelectedAssessmentIds => _downloadSelectedAssessmentIdsInternal ??= {};
-
-  String get _downloadReportMode {
-    if (_downloadIncludeAttendance && _downloadIncludeFees) return 'combined';
-    if (_downloadIncludeFees && !_downloadIncludeAttendance) return 'payments';
-    return 'attendance';
-  }
-
-  DateTime? _downloadStartDate;
-  DateTime? _downloadEndDate;
-  Set<String>? _downloadExcludedDatesInternal;
-  Set<String> get _downloadExcludedDates => _downloadExcludedDatesInternal ??= {};
-  set _downloadExcludedDates(Set<String> val) => _downloadExcludedDatesInternal = val;
-
-  Set<String>? _downloadExcludedSessionIdsInternal;
-  Set<String> get _downloadExcludedSessionIds => _downloadExcludedSessionIdsInternal ??= {};
-  set _downloadExcludedSessionIds(Set<String> val) => _downloadExcludedSessionIdsInternal = val;
-  int? _downloadSelectedSlotFilter; // legacy fallback
-  Set<int>? _downloadSelectedSlotsInternal;
-  Set<int> get _downloadSelectedSlots => _downloadSelectedSlotsInternal ??= {};
-
-  String? _downloadSessionSortModeInternal;
-  String get _downloadSessionSortMode => _downloadSessionSortModeInternal ??= 'date'; // 'date' (By Date) or 'slot' (Group by Session)
-  set _downloadSessionSortMode(String val) => _downloadSessionSortModeInternal = val;
-
-  String? _downloadSearchQueryInternal;
-  String get _downloadSearchQuery => _downloadSearchQueryInternal ??= '';
-  set _downloadSearchQuery(String val) => _downloadSearchQueryInternal = val;
-
-  Set<String>? _downloadSelectedColumnsInternal;
-  Set<String> get _downloadSelectedColumns {
-    return _downloadSelectedColumnsInternal ??= {
-      'name',
-      'roll_number',
-      'phone',
-      'rank',
-      'joining_date',
-      'sessions',
-      'present',
-      'absent',
-      'attendance_pct',
-    };
-  }
-  set _downloadSelectedColumns(Set<String> val) => _downloadSelectedColumnsInternal = val;
-
-  int? _downloadSessionColumnsLimitInternal;
-  int get _downloadSessionColumnsLimit => _downloadSessionColumnsLimitInternal ??= 30;
-  set _downloadSessionColumnsLimit(int val) => _downloadSessionColumnsLimitInternal = val;
-
-  final Map<int, ScrollController> _downloadChunkHorizontalControllers = {};
-  // ignore: unused_element
-  ScrollController get _downloadTableHorizontalScrollController =>
-      _downloadChunkHorizontalControllers.putIfAbsent(0, () => ScrollController());
-
-  DateTime get _effectiveDownloadStartDate {
-    final batchStart = _getBatchStartDate();
-    if (_downloadStartDate != null) {
-      if (batchStart != null && _downloadStartDate!.isBefore(batchStart)) {
-        return batchStart;
-      }
-      return _downloadStartDate!;
-    }
-    if (_sessions.isNotEmpty) {
-      final firstDateStr = _sessions.first['session_date']?.toString();
-      final parsed = firstDateStr != null ? DateTime.tryParse(firstDateStr) : null;
-      if (parsed != null) {
-        final d = DateTime(parsed.year, parsed.month, parsed.day);
-        if (batchStart != null && d.isBefore(batchStart)) return batchStart;
-        return d;
-      }
-    }
-    if (batchStart != null) return batchStart;
-    final now = DateTime.now();
-    return DateTime(now.year, now.month, 1);
-  }
-
-  DateTime get _effectiveDownloadEndDate {
-    final batchEnd = _getBatchEndDate();
-    if (_downloadEndDate != null) {
-      if (batchEnd != null && _downloadEndDate!.isAfter(batchEnd)) {
-        return batchEnd;
-      }
-      return _downloadEndDate!;
-    }
-    if (_sessions.isNotEmpty) {
-      final lastDateStr = _sessions.last['session_date']?.toString();
-      final parsed = lastDateStr != null ? DateTime.tryParse(lastDateStr) : null;
-      if (parsed != null) {
-        final d = DateTime(parsed.year, parsed.month, parsed.day);
-        if (batchEnd != null && d.isAfter(batchEnd)) return batchEnd;
-        return d;
-      }
-    }
-    if (batchEnd != null) return batchEnd;
-    return DateTime.now();
-  }
-
   /// Calculates student's joining date to guarantee that attendance before joining is marked NILL (not absent).
   DateTime _getStudentJoiningDate(Map<String, dynamic> student) {
     final sId = student['id']?.toString() ?? '';
@@ -1133,10 +1016,6 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
       c.dispose();
     }
     _slotNameControllers.clear();
-    for (final c in _downloadChunkHorizontalControllers.values) {
-      c.dispose();
-    }
-    _downloadChunkHorizontalControllers.clear();
     super.dispose();
   }
 
@@ -4392,7 +4271,19 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
         return SingleChildScrollView(
           key: const PageStorageKey('tab_config_reg'),
           padding: const EdgeInsets.all(20.0),
-          child: _buildConfigureRegistrationCard(),
+          child: BatchConfigRegistrationTab(
+            batch: widget.batch,
+            registrationConfig: _registrationConfig,
+            levels: _levels,
+            students: _students,
+            onToggleRollNumberAsPrimaryKey: _onToggleRollNumberAsPrimaryKey,
+            onConfigSaved: (updated) {
+              setState(() {
+                _registrationConfig = updated;
+                widget.batch['registration_config'] = updated;
+              });
+            },
+          ),
         );
       case 4:
         return SingleChildScrollView(
@@ -4404,7 +4295,27 @@ class _BatchControlCenterScreenState extends State<BatchControlCenterScreen> {
         return SingleChildScrollView(
           key: const PageStorageKey('tab_download'),
           padding: const EdgeInsets.all(20.0),
-          child: _buildDownloadAttendanceCard(),
+          child: BatchDownloadAttendanceTab(
+            organization: widget.organization,
+            batch: widget.batch,
+            sessions: _sessions,
+            students: _students,
+            levels: _levels,
+            allBatchAttendance: _allBatchAttendance,
+            feeRecords: _feeRecords,
+            assessments: _assessments,
+            registrationConfig: _registrationConfig,
+            feeConfig: _feeConfig,
+            attendanceHealthThreshold: _attendanceHealthThreshold,
+            dailySessionsCount: _dailySessionsCount,
+            batchCurrencySymbol: _batchCurrencySymbol,
+            batchCurrencyCode: _batchCurrencyCode,
+            dailySessionTemplates: _getEffectiveDailySessionTemplates(),
+            onFetchBatchData: _fetchBatchData,
+            getStudentJoiningDate: _getStudentJoiningDate,
+            getBatchStartDate: _getBatchStartDate,
+            getBatchEndDate: _getBatchEndDate,
+          ),
         );
       default:
         return const SizedBox.shrink();

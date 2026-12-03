@@ -1,8 +1,183 @@
-// ignore_for_file: invalid_use_of_protected_member
+import 'dart:ui';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:excel/excel.dart' as xl;
+import 'package:pdf/pdf.dart' as p;
+import 'package:pdf/widgets.dart' as pw;
+import 'package:printing/printing.dart';
+import '../../utils/batch_date_utils.dart';
+import '../../utils/file_download_helper.dart';
+import '../batch_assessment_screen.dart';
 
-part of '../batch_control_center_screen.dart';
+class BatchDownloadAttendanceTab extends StatefulWidget {
+  final Map<String, dynamic> organization;
+  final Map<String, dynamic> batch;
+  final List<Map<String, dynamic>> sessions;
+  final List<Map<String, dynamic>> students;
+  final List<Map<String, dynamic>> levels;
+  final List<Map<String, dynamic>> allBatchAttendance;
+  final List<Map<String, dynamic>> feeRecords;
+  final List<Map<String, dynamic>> assessments;
+  final Map<String, dynamic> registrationConfig;
+  final Map<String, dynamic> feeConfig;
+  final int attendanceHealthThreshold;
+  final int dailySessionsCount;
+  final String batchCurrencySymbol;
+  final String batchCurrencyCode;
+  final List<Map<String, dynamic>> dailySessionTemplates;
+  final VoidCallback onFetchBatchData;
+  final DateTime Function(Map<String, dynamic> student) getStudentJoiningDate;
+  final DateTime? Function() getBatchStartDate;
+  final DateTime? Function() getBatchEndDate;
 
-extension _BatchDownloadAttendanceTabPart on _BatchControlCenterScreenState {
+  const BatchDownloadAttendanceTab({
+    super.key,
+    required this.organization,
+    required this.batch,
+    required this.sessions,
+    required this.students,
+    required this.levels,
+    required this.allBatchAttendance,
+    required this.feeRecords,
+    required this.assessments,
+    required this.registrationConfig,
+    required this.feeConfig,
+    required this.attendanceHealthThreshold,
+    required this.dailySessionsCount,
+    required this.batchCurrencySymbol,
+    required this.batchCurrencyCode,
+    required this.dailySessionTemplates,
+    required this.onFetchBatchData,
+    required this.getStudentJoiningDate,
+    required this.getBatchStartDate,
+    required this.getBatchEndDate,
+  });
+
+  @override
+  State<BatchDownloadAttendanceTab> createState() => _BatchDownloadAttendanceTabState();
+}
+
+class _BatchDownloadAttendanceTabState extends State<BatchDownloadAttendanceTab>
+    with AutomaticKeepAliveClientMixin {
+  @override
+  bool get wantKeepAlive => true;
+
+  List<Map<String, dynamic>> get _sessions => widget.sessions;
+  List<Map<String, dynamic>> get _students => widget.students;
+  List<Map<String, dynamic>> get _levels => widget.levels;
+  List<Map<String, dynamic>> get _allBatchAttendance => widget.allBatchAttendance;
+  List<Map<String, dynamic>> get _feeRecords => widget.feeRecords;
+  List<Map<String, dynamic>> get _assessments => widget.assessments;
+  Map<String, dynamic> get _registrationConfig => widget.registrationConfig;
+  Map<String, dynamic> get _feeConfig => widget.feeConfig;
+  int get _attendanceHealthThreshold => widget.attendanceHealthThreshold;
+  int get _dailySessionsCount => widget.dailySessionsCount;
+  String get _batchCurrencySymbol => widget.batchCurrencySymbol;
+  String get _batchCurrencyCode => widget.batchCurrencyCode;
+  List<Map<String, dynamic>> _getEffectiveDailySessionTemplates() => widget.dailySessionTemplates;
+  void _fetchBatchData() => widget.onFetchBatchData();
+  DateTime _getStudentJoiningDate(Map<String, dynamic> s) => widget.getStudentJoiningDate(s);
+  DateTime? _getBatchStartDate() => widget.getBatchStartDate();
+  DateTime? _getBatchEndDate() => widget.getBatchEndDate();
+  String _formatDate(DateTime? dt) => formatBatchDate(dt);
+  String _formatDateWithDay(DateTime? dt) => formatBatchDateWithDay(dt);
+  List<String> get kMonths => kBatchMonths;
+  List<String> get kMonthsShort => kBatchMonthsShort;
+  void updateState(VoidCallback fn) {
+    if (mounted) setState(fn);
+  }
+
+  bool _downloadIncludeAttendance = true;
+  bool _downloadIncludeFees = false;
+  bool _downloadIncludeAssessments = false;
+  final Set<String> _downloadSelectedAssessmentIds = {};
+
+  String get _downloadReportMode {
+    if (_downloadIncludeAttendance && _downloadIncludeFees) return 'combined';
+    if (_downloadIncludeFees && !_downloadIncludeAttendance) return 'payments';
+    return 'attendance';
+  }
+
+  DateTime? _downloadStartDate;
+  DateTime? _downloadEndDate;
+  Set<String> _downloadExcludedDates = {};
+  Set<String> _downloadExcludedSessionIds = {};
+  int? _downloadSelectedSlotFilter;
+  final Set<int> _downloadSelectedSlots = {};
+  String _downloadSessionSortMode = 'date';
+  String _downloadSearchQuery = '';
+  Set<String> _downloadSelectedColumns = {
+    'name',
+    'roll_number',
+    'phone',
+    'rank',
+    'joining_date',
+    'sessions',
+    'present',
+    'absent',
+    'attendance_pct',
+  };
+  int _downloadSessionColumnsLimit = 30;
+  final Map<int, ScrollController> _downloadChunkHorizontalControllers = {};
+
+  DateTime get _effectiveDownloadStartDate {
+    final batchStart = _getBatchStartDate();
+    if (_downloadStartDate != null) {
+      if (batchStart != null && _downloadStartDate!.isBefore(batchStart)) {
+        return batchStart;
+      }
+      return _downloadStartDate!;
+    }
+    if (_sessions.isNotEmpty) {
+      final firstDateStr = _sessions.first['session_date']?.toString();
+      final parsed = firstDateStr != null ? DateTime.tryParse(firstDateStr) : null;
+      if (parsed != null) {
+        final d = DateTime(parsed.year, parsed.month, parsed.day);
+        if (batchStart != null && d.isBefore(batchStart)) return batchStart;
+        return d;
+      }
+    }
+    if (batchStart != null) return batchStart;
+    final now = DateTime.now();
+    return DateTime(now.year, now.month, 1);
+  }
+
+  DateTime get _effectiveDownloadEndDate {
+    final batchEnd = _getBatchEndDate();
+    if (_downloadEndDate != null) {
+      if (batchEnd != null && _downloadEndDate!.isAfter(batchEnd)) {
+        return batchEnd;
+      }
+      return _downloadEndDate!;
+    }
+    if (_sessions.isNotEmpty) {
+      final lastDateStr = _sessions.last['session_date']?.toString();
+      final parsed = lastDateStr != null ? DateTime.tryParse(lastDateStr) : null;
+      if (parsed != null) {
+        final d = DateTime(parsed.year, parsed.month, parsed.day);
+        if (batchEnd != null && d.isAfter(batchEnd)) return batchEnd;
+        return d;
+      }
+    }
+    if (batchEnd != null) return batchEnd;
+    return DateTime.now();
+  }
+
+  @override
+  void dispose() {
+    for (final c in _downloadChunkHorizontalControllers.values) {
+      c.dispose();
+    }
+    _downloadChunkHorizontalControllers.clear();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    super.build(context);
+    return _buildDownloadAttendanceCard();
+  }
+
   // ==========================================
   // CARD 5: DOWNLOAD & REPORTS (ATTENDANCE & MONTH-WISE FEES)
   // ==========================================
